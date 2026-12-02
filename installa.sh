@@ -3,8 +3,8 @@
 #   sudo bash installa.sh                         installa o aggiorna
 #   sudo env DOMINIO=<dominio della VM> bash installa.sh   prima installazione (es. <ip con i trattini>.sslip.io)
 #   sudo bash installa.sh --lega boatradar        e limita al progetto la chiave pubblica letta da stdin
-# Dal PC, per installare o aggiornare il cancello dopo una modifica di questa repo (serve la tua chiave personale, «ssh oracle»):
-#   ssh oracle "rm -rf /tmp/cancello && git clone -q --depth 1 https://github.com/lorenzomp7/GateVM /tmp/cancello && sudo bash /tmp/cancello/installa.sh"
+# Dal PC, per installare o aggiornare il cancello dopo una modifica di questa repo (serve la tua chiave personale, oracle-vm.key):
+#   ssh -i "$HOME\.ssh\oracle-vm.key" ubuntu@<IP della VM> "rm -rf /tmp/cancello && git clone -q --depth 1 https://github.com/lorenzomp7/GateVM /tmp/cancello && sudo bash /tmp/cancello/installa.sh"
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
 fail() { echo "installa: $*" >&2; exit 1; }
