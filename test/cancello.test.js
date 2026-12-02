@@ -12,7 +12,7 @@ const VM = path.join(__dirname, '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cancello-'));
 const py = (args, input) => spawnSync('python3', [path.join(VM, 'cancello.py'), ...args], { input, encoding: input === undefined || typeof input === 'string' ? 'utf8' : undefined });
 
-const ALTRI = 'boatradar,freeway,dressit,quanttradingsystem';
+const ALTRI = 'boatradar,freeway,dressit,quanttradingsystem,drivenow';
 function controlla(cfg, { app = 'boatradar', prefix = 'boatradar', dir = '/opt/apps/boatradar' } = {}) {
   const d = tmp();
   const f = path.join(d, 'c.json');
@@ -165,7 +165,7 @@ test('cancello: deploy-gate-add-key limita la chiave e non chiude fuori Lorenzo'
 test('cancello: un file per progetto con indirizzo, container e prefisso validi', () => {
   const dir = path.join(VM, 'progetti');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.conf'));
-  assert.ok(files.includes('boatradar.conf'));
+  for (const p of ['boatradar', 'freeway', 'dressit', 'quanttradingsystem', 'drivenow']) assert.ok(files.includes(`${p}.conf`), p);
   for (const f of files) {
     const app = f.replace(/\.conf$/, '');
     const v = Object.fromEntries(fs.readFileSync(path.join(dir, f), 'utf8').split('\n')

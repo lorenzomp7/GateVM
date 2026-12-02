@@ -20,6 +20,7 @@ Fino al 02/12/2026 il codice stava nella cartella `vm/` di BoatRadar: spostato q
 | FreeWay | `progetti/freeway.conf` | `freeway.ip-della-vm.sslip.io` |
 | DressIt | `progetti/dressit.conf` | `dressit.ip-della-vm.sslip.io` |
 | QuantTradingSystem | `progetti/quanttradingsystem.conf` | `quant.ip-della-vm.sslip.io` |
+| DriveNow | `progetti/drivenow.conf` | `drivenow.ip-della-vm.sslip.io` |
 
 Ogni repo ha il suo workflow «Deploy backend», che manda alla VM il pacchetto del progetto attraverso il cancello.
 
