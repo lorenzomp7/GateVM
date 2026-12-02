@@ -1,4 +1,6 @@
-# VMGate
+# GateVM
+
+(Fino al 02/12/2026 la repo si chiamava VMGate: GitHub reindirizza ancora il vecchio indirizzo.)
 
 Cancello delle chiavi di deploy della VM Oracle Cloud (Always Free, `89.168.24.182`) che ospita i backend dei progetti
 di Lorenzo. Ogni progetto pubblica sulla VM con una chiave SSH sua (secret `VM_SSH_KEY` della sua repo), e la chiave può
@@ -73,7 +75,7 @@ della VM è presa con `ssh-keyscan` a ogni deploy.
 Serve la chiave personale di Lorenzo (`ssh oracle` da PowerShell). Da PowerShell sul PC:
 
 ```powershell
-ssh oracle "rm -rf /tmp/cancello && git clone -q --depth 1 https://github.com/lorenzomp7/VMGate /tmp/cancello && sudo bash /tmp/cancello/installa.sh"
+ssh oracle "rm -rf /tmp/cancello && git clone -q --depth 1 https://github.com/lorenzomp7/GateVM /tmp/cancello && sudo bash /tmp/cancello/installa.sh"
 ```
 
 Va rilanciato dopo ogni modifica di questa repo. Non tocca i progetti già pubblicati né le chiavi già autorizzate.

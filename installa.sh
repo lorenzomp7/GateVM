@@ -3,7 +3,7 @@
 #   sudo bash installa.sh                         installa o aggiorna
 #   sudo bash installa.sh --lega boatradar        e limita al progetto la chiave pubblica letta da stdin
 # Dal PC, per installare o aggiornare il cancello dopo una modifica di questa repo (serve la tua chiave personale, «ssh oracle»):
-#   ssh oracle "rm -rf /tmp/cancello && git clone -q --depth 1 https://github.com/lorenzomp7/VMGate /tmp/cancello && sudo bash /tmp/cancello/installa.sh"
+#   ssh oracle "rm -rf /tmp/cancello && git clone -q --depth 1 https://github.com/lorenzomp7/GateVM /tmp/cancello && sudo bash /tmp/cancello/installa.sh"
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
 fail() { echo "installa: $*" >&2; exit 1; }
