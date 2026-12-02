@@ -1,5 +1,5 @@
 {
-  "name": "vmgate",
+  "name": "gatevm",
   "private": true,
   "description": "Cancello delle chiavi di deploy della VM Oracle: ogni chiave pubblica un solo progetto",
   "engines": {

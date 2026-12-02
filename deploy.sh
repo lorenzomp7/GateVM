@@ -22,7 +22,7 @@ fail() { echo "cancello: $*" >&2; exit 1; }
 CONF="$CONF_DIR/$APP.conf"
 [ -f "$CONF" ] || fail "nessuna configurazione per «$APP» in $CONF_DIR"
 USR="cg-$APP"
-id "$USR" >/dev/null 2>&1 || fail "manca l'utente $USR: esegui di nuovo installa.sh di VMGate"
+id "$USR" >/dev/null 2>&1 || fail "manca l'utente $USR: esegui di nuovo installa.sh di GateVM"
 conf() { sed -n "s/^$1=//p" "$2" | tail -n 1; }
 HOST="$(conf HOST "$CONF")"; UPSTREAM="$(conf UPSTREAM "$CONF")"; PREFIX="$(conf PREFIX "$CONF")"; DELAY="$(conf STREAM_CLOSE_DELAY "$CONF")"
 [[ "$HOST" =~ ^[a-z0-9][a-z0-9.-]{1,200}$ ]] || fail "HOST non valido in $CONF"
