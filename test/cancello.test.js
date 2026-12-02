@@ -12,7 +12,7 @@ const VM = path.join(__dirname, '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cancello-'));
 const py = (args, input) => spawnSync('python3', [path.join(VM, 'cancello.py'), ...args], { input, encoding: input === undefined || typeof input === 'string' ? 'utf8' : undefined });
 
-const ALTRI = 'boatradar,freeway,dressit,quant-trading-system';
+const ALTRI = 'boatradar,freeway,dressit,quanttradingsystem';
 function controlla(cfg, { app = 'boatradar', prefix = 'boatradar', dir = '/opt/apps/boatradar' } = {}) {
   const d = tmp();
   const f = path.join(d, 'c.json');

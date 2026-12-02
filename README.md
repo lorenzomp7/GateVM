@@ -19,7 +19,7 @@ Fino al 02/12/2026 il codice stava nella cartella `vm/` di BoatRadar: spostato q
 | BoatRadar | `progetti/boatradar.conf` | `boatradar.89-168-24-182.sslip.io` |
 | FreeWay | `progetti/freeway.conf` | `freeway.89-168-24-182.sslip.io` |
 | DressIt | `progetti/dressit.conf` | `dressit.89-168-24-182.sslip.io` |
-| QuantTradingSystem | `progetti/quant-trading-system.conf` | `quant.89-168-24-182.sslip.io` |
+| QuantTradingSystem | `progetti/quanttradingsystem.conf` | `quant.89-168-24-182.sslip.io` |
 
 Ogni repo ha il suo workflow «Deploy backend», che manda alla VM il pacchetto del progetto attraverso il cancello.
 
