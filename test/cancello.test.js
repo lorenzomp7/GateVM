@@ -170,7 +170,7 @@ test('cancello: un file per progetto con indirizzo, container e prefisso validi'
     const app = f.replace(/\.conf$/, '');
     const v = Object.fromEntries(fs.readFileSync(path.join(dir, f), 'utf8').split('\n')
       .filter((l) => /^[A-Z_]+=/.test(l)).map((l) => [l.split('=')[0], l.slice(l.indexOf('=') + 1)]));
-    assert.match(v.HOST, /^[a-z0-9][a-z0-9.-]+\.sslip\.io$/, f);
+    assert.match(v.HOST, /^[a-z0-9][a-z0-9-]*\.@DOMINIO@$/, f);
     assert.match(v.PREFIX, /^[a-z][a-z0-9-]{1,30}$/, f);
     assert.ok(new RegExp(`^${v.PREFIX}(-[a-z0-9-]+)?:[0-9]{2,5}$`).test(v.UPSTREAM), `${f}: UPSTREAM`);
     assert.match(app, /^[a-z][a-z0-9-]{1,30}$/);
@@ -217,4 +217,118 @@ test('punto 54 di BoatRadar: Caddy con stream_close_delay da progetti/boatradar.
   const gate = fs.readFileSync(path.join(VM, 'deploy.sh'), 'utf8');
   assert.match(gate, /reverse_proxy %s \{\\n\\t\\tstream_close_delay %s\\n\\t\}/);
   assert.doesNotMatch(gate, /flush_interval/);
+});
+
+// L'indirizzo della VM non sta mai in questa repo (è pubblica): i .conf hanno @DOMINIO@, che installa.sh sostituisce sulla VM.
+const progetti = (src, dst, dominio, { cambia = false, prova = false } = {}) => spawnSync('python3',
+  [path.join(VM, 'cancello.py'), 'progetti', src, dst, ...(prova ? ['--prova'] : [])],
+  { encoding: 'utf8', env: { ...process.env, DOMINIO: dominio === undefined ? '' : dominio, CAMBIA_DOMINIO: cambia ? '1' : '' } });
+const leggi = (f) => fs.readFileSync(f, 'utf8');
+
+test('repo: nessun indirizzo IP pubblico scritto nei file (nemmeno con i trattini di sslip.io)', () => {
+  const ip = /(?<![0-9])([0-9]{1,3})([.-])([0-9]{1,3})\2([0-9]{1,3})\2([0-9]{1,3})(?![0-9])/g;
+  // indirizzi privati e speciali (esempi nei test): non dicono dov'è la VM
+  const privato = (a, b) => [0, 10, 127].includes(a) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
+    || (a === 169 && b === 254);
+  const files = spawnSync('git', ['ls-files'], { cwd: VM, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+  assert.ok(files.length > 5, 'git ls-files');
+  for (const f of files) {
+    if (/\.(pyc|png|jpg)$/.test(f)) continue;
+    for (const m of leggi(path.join(VM, f)).matchAll(ip)) {
+      const n = [m[1], m[3], m[4], m[5]].map(Number);
+      if (n.some((x) => x > 255) || privato(n[0], n[1])) continue;
+      assert.fail(`${f}: ${m[0]}`);
+    }
+  }
+});
+
+test('progetti: @DOMINIO@ diventa il dominio dato con DOMINIO e il dominio resta in dominio', () => {
+  const dst = tmp();
+  const r = progetti(path.join(VM, 'progetti'), dst, 'vm.esempio.it');
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(leggi(path.join(dst, 'dominio')), 'vm.esempio.it\n');
+  assert.match(leggi(path.join(dst, 'boatradar.conf')), /^HOST=boatradar\.vm\.esempio\.it$/m);
+  assert.match(leggi(path.join(dst, 'quanttradingsystem.conf')), /^HOST=quant\.vm\.esempio\.it$/m);
+  for (const f of fs.readdirSync(dst)) assert.doesNotMatch(leggi(path.join(dst, f)), /@DOMINIO@/, f);
+  assert.strictEqual(fs.statSync(path.join(dst, 'boatradar.conf')).mode & 0o777, 0o644);
+  // aggiornamento dopo, senza DOMINIO: lo rilegge dal file
+  fs.writeFileSync(path.join(dst, 'boatradar.conf'), 'vecchio');
+  const r2 = progetti(path.join(VM, 'progetti'), dst);
+  assert.strictEqual(r2.status, 0, r2.stderr);
+  assert.match(leggi(path.join(dst, 'boatradar.conf')), /^HOST=boatradar\.vm\.esempio\.it$/m);
+});
+
+test('progetti: aggiornando una VM di prima prende il dominio dagli HOST già installati', () => {
+  const dst = tmp();
+  fs.writeFileSync(path.join(dst, 'boatradar.conf'), 'HOST=boatradar.vm-prima.sslip.io\nUPSTREAM=boatradar:8765\n');
+  fs.writeFileSync(path.join(dst, 'freeway.conf'), 'HOST=freeway.vm-prima.sslip.io\n');
+  fs.writeFileSync(path.join(dst, 'admin-keys'), 'ssh-ed25519 AAAA mio\n');
+  const r = progetti(path.join(VM, 'progetti'), dst);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(leggi(path.join(dst, 'dominio')), 'vm-prima.sslip.io\n');
+  assert.match(leggi(path.join(dst, 'drivenow.conf')), /^HOST=drivenow\.vm-prima\.sslip\.io$/m);
+  assert.strictEqual(leggi(path.join(dst, 'admin-keys')), 'ssh-ed25519 AAAA mio\n', 'admin-keys non toccato');
+});
+
+test('progetti: senza dominio, con un dominio non valido o con domini diversi già installati non installa niente', () => {
+  const vuota = tmp();
+  assert.notStrictEqual(progetti(path.join(VM, 'progetti'), vuota).status, 0, 'nessun dominio');
+  assert.deepStrictEqual(fs.readdirSync(vuota), []);
+  for (const d of ['a;rm -rf /', 'x', '-a.b', 'a..b', 'A.B', 'a.b/c', 'a.b\nHOST=x.y', `${'a'.repeat(64)}.it`,
+    `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(50)}.it`]) {
+    const dst = tmp();
+    assert.notStrictEqual(progetti(path.join(VM, 'progetti'), dst, d).status, 0, JSON.stringify(d));
+    assert.deepStrictEqual(fs.readdirSync(dst), [], JSON.stringify(d));
+  }
+  const due = tmp();
+  fs.writeFileSync(path.join(due, 'boatradar.conf'), 'HOST=boatradar.uno.sslip.io\n');
+  fs.writeFileSync(path.join(due, 'freeway.conf'), 'HOST=freeway.due.sslip.io\n');
+  assert.notStrictEqual(progetti(path.join(VM, 'progetti'), due).status, 0, 'domini diversi: meglio chiedere');
+});
+
+test('progetti: rifiuta file con HOST senza @DOMINIO@ o con nomi non validi', () => {
+  for (const [nome, testo] of [['boatradar.conf', 'HOST=boatradar.vm.esempio.it\n'], ['boatradar.conf', 'UPSTREAM=x:1\n'],
+    ['boatradar.conf', 'HOST=a.@DOMINIO@\nHOST=b.@DOMINIO@\n'], ['A.conf', 'HOST=a.@DOMINIO@\n'],
+    ['x y.conf', 'HOST=x.@DOMINIO@\n']]) {
+    const src = tmp();
+    fs.writeFileSync(path.join(src, nome), testo);
+    const dst = tmp();
+    assert.notStrictEqual(progetti(src, dst, 'vm.esempio.it').status, 0, `${nome}: ${testo}`);
+    assert.deepStrictEqual(fs.readdirSync(dst), []);
+  }
+});
+
+test('progetti: un DOMINIO diverso da quello salvato serve CAMBIA_DOMINIO=1; --prova non scrive niente', () => {
+  const dst = tmp();
+  assert.strictEqual(progetti(path.join(VM, 'progetti'), dst, 'vm.esempio.it', { prova: true }).status, 0);
+  assert.deepStrictEqual(fs.readdirSync(dst), [], '--prova non scrive');
+  assert.strictEqual(progetti(path.join(VM, 'progetti'), dst, 'vm.esempio.it').status, 0);
+  const prima = leggi(path.join(dst, 'boatradar.conf'));
+  const r = progetti(path.join(VM, 'progetti'), dst, 'vm.esempo.it');
+  assert.notStrictEqual(r.status, 0, 'errore di battitura');
+  assert.match(r.stderr, /CAMBIA_DOMINIO/);
+  assert.strictEqual(leggi(path.join(dst, 'boatradar.conf')), prima);
+  assert.strictEqual(progetti(path.join(VM, 'progetti'), dst, 'vm.esempio.it').status, 0, 'lo stesso dominio va bene');
+  assert.strictEqual(progetti(path.join(VM, 'progetti'), dst, 'vm2.esempio.it', { cambia: true }).status, 0);
+  assert.match(leggi(path.join(dst, 'boatradar.conf')), /^HOST=boatradar\.vm2\.esempio\.it$/m);
+});
+
+test('progetti: un file dominio non valido non ripiega sugli HOST; HOST installati con CRLF vanno bene', () => {
+  const dst = tmp();
+  fs.writeFileSync(path.join(dst, 'dominio'), 'non valido!\n');
+  fs.writeFileSync(path.join(dst, 'boatradar.conf'), 'HOST=boatradar.vm.esempio.it\n');
+  assert.notStrictEqual(progetti(path.join(VM, 'progetti'), dst).status, 0);
+  assert.strictEqual(leggi(path.join(dst, 'boatradar.conf')), 'HOST=boatradar.vm.esempio.it\n');
+  const crlf = tmp();
+  fs.writeFileSync(path.join(crlf, 'boatradar.conf'), 'HOST=boatradar.vm.esempio.it\r\nPREFIX=boatradar\r\n');
+  const r = progetti(path.join(VM, 'progetti'), crlf);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(leggi(path.join(crlf, 'dominio')), 'vm.esempio.it\n');
+});
+
+test('progetti: il messaggio con domini diversi già installati lo dice', () => {
+  const dst = tmp();
+  fs.writeFileSync(path.join(dst, 'boatradar.conf'), 'HOST=boatradar.uno.sslip.io\n');
+  fs.writeFileSync(path.join(dst, 'freeway.conf'), 'HOST=freeway.due.sslip.io\n');
+  assert.match(progetti(path.join(VM, 'progetti'), dst).stderr, /domini diversi/);
 });

@@ -4,6 +4,7 @@
   cancello.py estrai <cartella>                              pacchetto tar.gz da stdin → cartella
   cancello.py controlla <progetto> <prefisso> <cartella> <config.json> [<prefissi degli altri progetti>]
   cancello.py prepara   <progetto> <prefisso> <cartella> <config.json> <prefissi altri> <uscita.json>
+  cancello.py progetti  <cartella progetti/> <cartella /etc/deploy-gate> [--prova]   [DOMINIO=<dominio>]
 
 «prepara» controlla e scrive la configurazione da avviare con i limiti del cancello (rinforza): il deploy avvia
 esattamente quella, non i file del pacchetto.
@@ -13,10 +14,13 @@ o MAX_ESTRATTO byte (estratto). «controlla» legge l'uscita di «docker compose
 tutto ciò che darebbe a un progetto il controllo della VM o degli altri progetti: container privilegiati,
 cartelle della VM montate, porte aperte, reti o volumi non suoi, nomi di container di altri. Le chiavi non
 previste sono rifiutate (elenco chiuso): meglio un deploy fermo con un messaggio chiaro che un buco.
+«progetti» installa i .conf mettendo al posto di @DOMINIO@ il dominio della VM (DOMINIO, oppure il file
+dominio o gli HOST già installati): l'indirizzo della VM non sta mai in questa repo, che è pubblica.
 Uscita 0 = va bene, 1 = rifiutato (motivi su stderr), 2 = uso sbagliato.
 """
 import json
 import os
+import re
 import sys
 import tarfile
 
@@ -243,9 +247,101 @@ def controlla(app, prefisso, cartella, file, altri='', uscita=None):
     return 0
 
 
+SEGNAPOSTO = '@DOMINIO@'
+NOME_PROGETTO = re.compile(r'^[a-z][a-z0-9-]{1,30}$')
+DOMINIO = re.compile(r'(?=.{4,160}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+')
+
+
+def scrivi(file, testo):
+    tmp = f'{file}.nuovo'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(testo)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, file)
+
+
+def host_installato(dst):
+    """Dominio dagli HOST dei .conf già installati (installazioni di prima, con l'indirizzo scritto per intero)."""
+    trovati = set()
+    for nome in sorted(os.listdir(dst)) if os.path.isdir(dst) else []:
+        if not nome.endswith('.conf'):
+            continue
+        with open(os.path.join(dst, nome), encoding='utf-8') as f:
+            for riga in f:
+                if riga.startswith('HOST=') and '.' in riga:
+                    trovati.add(riga.strip()[5:].split('.', 1)[1])
+    validi = {d for d in trovati if DOMINIO.fullmatch(d)}
+    if len(validi) > 1:
+        return 'diversi'
+    return validi.pop() if validi else None
+
+
+def progetti(src, dst, dominio=None, prova=False):
+    """Installa i .conf di src in dst sostituendo SEGNAPOSTO con il dominio della VM, che non sta mai nella repo.
+
+    Il dominio viene, in ordine: dalla variabile DOMINIO, da dst/dominio, dagli HOST dei .conf già installati.
+    Lo scrive in dst/dominio, così gli aggiornamenti dopo non lo chiedono più. Un DOMINIO diverso da quello già
+    salvato si accetta solo con CAMBIA_DOMINIO=1 (un errore di battitura cambierebbe gli indirizzi di tutti).
+    Con prova=True controlla e non scrive niente."""
+    file_dominio = os.path.join(dst, 'dominio')
+    salvato = None
+    if os.path.isfile(file_dominio):
+        with open(file_dominio, encoding='utf-8') as f:
+            salvato = f.read().strip()
+    origine = 'variabile DOMINIO'
+    if dominio and salvato and dominio != salvato and os.environ.get('CAMBIA_DOMINIO') != '1':
+        print(f'progetti: DOMINIO diverso da quello in {file_dominio}: per cambiarlo davvero aggiungi CAMBIA_DOMINIO=1',
+              file=sys.stderr)
+        return 1
+    if not dominio and salvato is not None:
+        dominio, origine = salvato, file_dominio
+    if not dominio:
+        dominio, origine = host_installato(dst), 'HOST già installati'
+        if dominio == 'diversi':
+            print('progetti: domini diversi negli HOST installati: rilancia con DOMINIO=<dominio>', file=sys.stderr)
+            return 1
+    if not dominio:
+        print('progetti: manca il dominio della VM: rilancia con DOMINIO=<dominio> (es. a-b-c-d.sslip.io)',
+              file=sys.stderr)
+        return 1
+    if not DOMINIO.fullmatch(dominio):
+        print(f'progetti: dominio non valido ({origine})', file=sys.stderr)
+        return 1
+    nuovi = {}
+    for nome in sorted(os.listdir(src)):
+        if not nome.endswith('.conf'):
+            continue
+        if not NOME_PROGETTO.match(nome[:-5]):
+            print(f'progetti: nome non valido: {nome}', file=sys.stderr)
+            return 1
+        with open(os.path.join(src, nome), encoding='utf-8') as f:
+            testo = f.read()
+        host = [r for r in testo.splitlines() if r.startswith('HOST=')]
+        if len(host) != 1 or not host[0].endswith('.' + SEGNAPOSTO):
+            print(f'progetti: {nome}: serve una riga HOST=<nome>.{SEGNAPOSTO}', file=sys.stderr)
+            return 1
+        nuovi[nome] = testo.replace(SEGNAPOSTO, dominio)
+    if not nuovi:
+        print('progetti: nessun file .conf', file=sys.stderr)
+        return 1
+    if prova:
+        return 0
+    os.makedirs(dst, exist_ok=True)
+    scrivi(file_dominio, dominio + '\n')
+    for nome, testo in nuovi.items():
+        scrivi(os.path.join(dst, nome), testo)
+    print(f'progetti: {len(nuovi)} progetti con il dominio da {origine}')
+    return 0
+
+
 def main(argv):
     if len(argv) == 3 and argv[1] == 'estrai':
         return estrai(argv[2])
+    if len(argv) in (4, 5) and argv[1] == 'progetti' and argv[4:] in ([], ['--prova']):
+        return progetti(argv[2], argv[3], os.environ.get('DOMINIO', '').strip() or None, prova=len(argv) == 5)
     if len(argv) in (6, 7) and argv[1] == 'controlla':
         return controlla(*argv[2:])
     if len(argv) == 8 and argv[1] == 'prepara':

@@ -2,7 +2,7 @@
 
 (Fino al 02/12/2026 la repo si chiamava VMGate: GitHub reindirizza ancora il vecchio indirizzo.)
 
-Cancello delle chiavi di deploy della VM Oracle Cloud (Always Free, `89.168.24.182`) che ospita i backend dei progetti
+Cancello delle chiavi di deploy della VM Oracle Cloud (Always Free) che ospita i backend dei progetti
 di Lorenzo. Ogni progetto pubblica sulla VM con una chiave SSH sua (secret `VM_SSH_KEY` della sua repo), e la chiave può
 pubblicare **solo quel progetto**: non apre una shell, non diventa amministratore, non tocca gli altri progetti.
 
@@ -16,13 +16,20 @@ Fino al 02/12/2026 il codice stava nella cartella `vm/` di BoatRadar: spostato q
 
 | Progetto | File | Indirizzo |
 |---|---|---|
-| BoatRadar | `progetti/boatradar.conf` | `boatradar.89-168-24-182.sslip.io` |
-| FreeWay | `progetti/freeway.conf` | `freeway.89-168-24-182.sslip.io` |
-| DressIt | `progetti/dressit.conf` | `dressit.89-168-24-182.sslip.io` |
-| QuantTradingSystem | `progetti/quanttradingsystem.conf` | `quant.89-168-24-182.sslip.io` |
-| DriveNow | `progetti/drivenow.conf` | `drivenow.89-168-24-182.sslip.io` |
+| BoatRadar | `progetti/boatradar.conf` | `boatradar.<dominio della VM>` |
+| FreeWay | `progetti/freeway.conf` | `freeway.<dominio della VM>` |
+| DressIt | `progetti/dressit.conf` | `dressit.<dominio della VM>` |
+| QuantTradingSystem | `progetti/quanttradingsystem.conf` | `quant.<dominio della VM>` |
+| DriveNow | `progetti/drivenow.conf` | `drivenow.<dominio della VM>` |
 
 Ogni repo ha il suo workflow «Deploy backend», che manda alla VM il pacchetto del progetto attraverso il cancello.
+
+**L'indirizzo della VM non è scritto in questa repo** (è pubblica), così non si trova cercandolo nel codice. Nei file `progetti/*.conf` c'è `HOST=<nome>.@DOMINIO@`:
+l'installazione mette al posto di `@DOMINIO@` il dominio scritto sulla VM in `/etc/deploy-gate/dominio`
+(`cancello.py progetti`). Nelle repo dei progetti l'IP sta solo nel secret `VM_HOST`. Un test fa fallire la CI se un file
+di questa repo contiene un indirizzo IP pubblico, anche con i trattini di sslip.io. Non lo rende segreto: chi apre i
+siti lo vede nell'indirizzo sslip.io, che finisce anche nei registri pubblici dei certificati HTTPS. La VM la proteggono
+le chiavi SSH e il cancello, non l'IP nascosto.
 
 ## Come funziona
 
@@ -66,6 +73,7 @@ della VM è presa con `ssh-keyscan` a ogni deploy.
 | Aggiunta delle chiavi | `/usr/local/sbin/deploy-gate-add-key` |
 | Script di supporto | `/usr/local/lib/deploy-gate/` (`deploy.sh`, `bootstrap.sh`, `cancello.py`) |
 | Progetti ammessi | `/etc/deploy-gate/<progetto>.conf` |
+| Dominio della VM | `/etc/deploy-gate/dominio` (es. `<ip con i trattini>.sslip.io`) |
 | Chiavi di amministrazione | `/etc/deploy-gate/admin-keys` |
 | Utenti senza accesso | `cg-<progetto>` |
 | Progetti pubblicati | `/opt/apps/<progetto>` |
@@ -80,11 +88,14 @@ ssh oracle "rm -rf /tmp/cancello && git clone -q --depth 1 https://github.com/lo
 ```
 
 Va rilanciato dopo ogni modifica di questa repo. Non tocca i progetti già pubblicati né le chiavi già autorizzate.
+Il dominio della VM lo prende da `/etc/deploy-gate/dominio` o, la prima volta dopo il 02/12/2026, dagli indirizzi già
+installati, e lo scrive in `/etc/deploy-gate/dominio`. Per cambiarlo: `sudo env DOMINIO=<nuovo> CAMBIA_DOMINIO=1 bash …`.
 Togliere un file da `progetti/` non lo toglie dalla VM: va cancellato a mano da `/etc/deploy-gate/`.
 
 ## Aggiungere un progetto
 
-1. Un file `progetti/<progetto>.conf` con `HOST`, `UPSTREAM` e `PREFIX` (come gli altri), poi i test.
+1. Un file `progetti/<progetto>.conf` con `HOST=<nome>.@DOMINIO@`, `UPSTREAM` e `PREFIX` (come gli altri), poi i test.
+   Mai l'IP o il dominio della VM per intero.
 2. Installazione aggiornata dalla VM (comando qui sopra).
 3. Una chiave di deploy solo per quel progetto. Da PowerShell:
    ```powershell
@@ -97,7 +108,8 @@ Togliere un file da `progetti/` non lo toglie dalla VM: va cancellato a mano da 
 
 ## Prima installazione su una VM nuova
 
-Con la chiave personale, lo stesso comando di «Installare o aggiornare». Poi, per ogni progetto, il punto 3 di
+Con la chiave personale, lo stesso comando di «Installare o aggiornare» ma con il dominio della VM, che sulla VM nuova
+non c'è ancora (`sudo env DOMINIO=<ip con i trattini>.sslip.io bash /tmp/cancello/installa.sh`). Poi, per ogni progetto, il punto 3 di
 «Aggiungere un progetto». (Il 02/12/2026 la prima installazione l'aveva fatta il workflow «Cancello VM» di BoatRadar,
 con la chiave di BoatRadar ancora senza limiti; non serve più ed è stato tolto.)
 
