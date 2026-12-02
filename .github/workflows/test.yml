@@ -1,0 +1,27 @@
+# Controlli del cancello: sintassi degli script e test (Python, bash e docker compose veri, niente rete né VM).
+name: Test
+
+on:
+  push:
+    branches: [main, main_claude]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Sintassi
+        run: |
+          for f in *.sh; do bash -n "$f"; done
+          python3 -m py_compile cancello.py
+      - name: Test
+        run: npm test

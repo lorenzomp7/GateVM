@@ -1,0 +1,11 @@
+{
+  "name": "vmgate",
+  "private": true,
+  "description": "Cancello delle chiavi di deploy della VM Oracle: ogni chiave pubblica un solo progetto",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test --test-timeout=60000 \"test/*.test.js\""
+  }
+}

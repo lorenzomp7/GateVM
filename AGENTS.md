@@ -1,0 +1,21 @@
+# VMGate
+
+Cancello delle chiavi di deploy della VM Oracle in comune a BoatRadar, FreeWay, DressIt e QuantTradingSystem.
+Cosa fa, cosa c'è sulla VM e come si installa: `README.md`. Lavora su `main_claude` salvo indicazione diversa;
+`main` e `main_claude` restano allineati.
+
+## Regole
+
+- È codice di sicurezza: ogni modifica a `cancello.py`, `deploy.sh`, `cancello.sh` o `aggiungi-chiave.sh` va con un test
+  in `test/cancello.test.js` e con una revisione indipendente del diff prima di chiudere.
+- Nessun segreto in questa repo (è pubblica): solo chiavi pubbliche negli esempi, mai private.
+- Una modifica qui non arriva sulla VM da sola: va detto all'utente che deve rilanciare l'installazione con la sua
+  chiave personale (comando in `README.md`, «Installare o aggiornare»). Non aggiungere workflow che installano sulla VM.
+- Un progetto nuovo: un file in `progetti/` e i passi di `README.md`, «Aggiungere un progetto».
+
+## Verifica
+
+| Scopo | Comando |
+|---|---|
+| Sintassi | `for f in *.sh; do bash -n "$f"; done; python3 -m py_compile cancello.py` |
+| **Verifica standard** | `npm test` |
