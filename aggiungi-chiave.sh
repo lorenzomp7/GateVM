@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Autorizza una chiave di deploy SOLO per un progetto (installato come /usr/local/sbin/deploy-gate-add-key).
 # Uso, da PowerShell sul PC:
-#   Get-Content "$HOME\.ssh\freeway_deploy.pub" | ssh oracle "sudo deploy-gate-add-key freeway"
+#   Get-Content "$HOME\.ssh\freeway_deploy.pub" | ssh -i "$HOME\.ssh\oracle-vm.key" ubuntu@<IP della VM> "sudo deploy-gate-add-key freeway"
 # Scrive in ~ubuntu/.ssh/authorized_keys la chiave con davanti
 #   restrict,command="/usr/local/sbin/deploy-gate freeway"
 # (niente shell, terminale, inoltri: solo «check» e «deploy» di quel progetto). Se la chiave c'è già, anche senza
@@ -26,7 +26,7 @@ read -r type blob comment <<<"$line" || true
 comment="$(printf '%s' "${comment:-$APP-deploy}" | tr -cd 'A-Za-z0-9._@-' | head -c 64)"
 new="restrict,command=\"$GATE $APP\" $type $blob ${comment:-$APP-deploy}"
 
-# Chiavi di amministrazione (quella di Lorenzo, «ssh oracle»): elenco in $ADMIN, creato la prima volta con le
+# Chiavi di amministrazione (quella di Lorenzo, oracle-vm.key): elenco in $ADMIN, creato la prima volta con le
 # chiavi senza limiti presenti, tranne quella da legare. Una chiave dell'elenco non si lega mai a un progetto, e
 # almeno una deve restare senza limiti: niente rischio di restare fuori dalla VM.
 ADMIN="${GATE_ADMIN_KEYS:-$CONF_DIR/admin-keys}"

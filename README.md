@@ -81,10 +81,10 @@ della VM è presa con `ssh-keyscan` a ogni deploy.
 
 ## Installare o aggiornare
 
-Serve la chiave personale di Lorenzo (`ssh oracle` da PowerShell). Da PowerShell sul PC:
+Serve la chiave personale di Lorenzo (`oracle-vm.key`, nella cartella `.ssh` del PC). Da PowerShell sul PC, con l'IP della VM al posto di `<IP della VM>`:
 
 ```powershell
-ssh oracle "rm -rf /tmp/cancello && git clone -q --depth 1 https://github.com/lorenzomp7/GateVM /tmp/cancello && sudo bash /tmp/cancello/installa.sh"
+ssh -i "$HOME\.ssh\oracle-vm.key" ubuntu@<IP della VM> "rm -rf /tmp/cancello && git clone -q --depth 1 https://github.com/lorenzomp7/GateVM /tmp/cancello && sudo bash /tmp/cancello/installa.sh"
 ```
 
 Va rilanciato dopo ogni modifica di questa repo. Non tocca i progetti già pubblicati né le chiavi già autorizzate.
@@ -100,7 +100,7 @@ Togliere un file da `progetti/` non lo toglie dalla VM: va cancellato a mano da 
 3. Una chiave di deploy solo per quel progetto. Da PowerShell:
    ```powershell
    ssh-keygen -t ed25519 -f "$HOME\.ssh\<progetto>_deploy" -C "<progetto>-deploy"
-   Get-Content "$HOME\.ssh\<progetto>_deploy.pub" | ssh oracle "sudo deploy-gate-add-key <progetto>"
+   Get-Content "$HOME\.ssh\<progetto>_deploy.pub" | ssh -i "$HOME\.ssh\oracle-vm.key" ubuntu@<IP della VM> "sudo deploy-gate-add-key <progetto>"
    ```
    La chiave privata (`$HOME\.ssh\<progetto>_deploy`) va nel secret `VM_SSH_KEY` della repo del progetto.
 4. Nella repo del progetto il workflow «Deploy backend» che manda il pacchetto con `ssh … deploy < pacchetto.tgz`
