@@ -18,7 +18,6 @@ Fino al 02/12/2026 il codice stava nella cartella `vm/` di BoatRadar: spostato q
 |---|---|---|
 | BoatRadar | `progetti/boatradar.conf` | `boatradar.<dominio della VM>` |
 | FreeWay | `progetti/freeway.conf` | `freeway.<dominio della VM>` |
-| DressIt | `progetti/dressit.conf` | `dressit.<dominio della VM>` |
 | QuantTradingSystem | `progetti/quanttradingsystem.conf` | `quant.<dominio della VM>` |
 | DriveNow | `progetti/drivenow.conf` | `drivenow.<dominio della VM>` |
 

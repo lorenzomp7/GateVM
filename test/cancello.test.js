@@ -12,7 +12,7 @@ const VM = path.join(__dirname, '..');
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cancello-'));
 const py = (args, input) => spawnSync('python3', [path.join(VM, 'cancello.py'), ...args], { input, encoding: input === undefined || typeof input === 'string' ? 'utf8' : undefined });
 
-const ALTRI = 'boatradar,freeway,dressit,quanttradingsystem,drivenow';
+const ALTRI = 'boatradar,freeway,quanttradingsystem,drivenow';
 function controlla(cfg, { app = 'boatradar', prefix = 'boatradar', dir = '/opt/apps/boatradar' } = {}) {
   const d = tmp();
   const f = path.join(d, 'c.json');
@@ -73,16 +73,16 @@ test('cancello: nomi dei container e build dentro la cartella del progetto', () 
 });
 
 test('cancello: niente furto del traffico o delle immagini degli altri progetti (revisione 1)', () => {
-  assert.ok(!controlla(base({ networks: { web: { aliases: ['dressit-api'] } } })).ok, 'alias sulla rete web');
+  assert.ok(!controlla(base({ networks: { web: { aliases: ['freeway-api'] } } })).ok, 'alias sulla rete web');
   assert.ok(!controlla(base({ networks: { web: { ipv4_address: '172.18.0.2' } } })).ok, 'indirizzo fisso');
-  assert.ok(!controlla({ networks: WEB, services: { 'dressit-api': { image: 'alpine', networks: { web: null } } } }).ok, 'nome di servizio di un altro progetto');
+  assert.ok(!controlla({ networks: WEB, services: { 'freeway-api': { image: 'alpine', networks: { web: null } } } }).ok, 'nome di servizio di un altro progetto');
   assert.ok(!controlla({ networks: WEB, services: { caddy: { image: 'alpine', networks: { web: null } } } }).ok, 'nome caddy');
   assert.ok(controlla({ networks: WEB, services: { api: { image: 'alpine', networks: { web: null } } } }).ok, 'nome generico');
   const ctx = { context: '/opt/apps/boatradar' };
   assert.ok(!controlla(base({ build: ctx, image: 'postgres:16-alpine' })).ok, 'build che sovrascrive un\'immagine');
   assert.ok(!controlla(base({ build: ctx, image: 'caddy:2' })).ok);
   assert.ok(controlla(base({ build: ctx, image: 'boatradar-server' })).ok);
-  assert.ok(!controlla(base({ build: { ...ctx, tags: ['dressit-api'] } })).ok, 'build.tags');
+  assert.ok(!controlla(base({ build: { ...ctx, tags: ['freeway-api'] } })).ok, 'build.tags');
   assert.ok(!controlla(base({ build: { ...ctx, dockerfile: '../freeway/deploy/.env' } })).ok, 'Dockerfile fuori dalla cartella');
   assert.ok(!controlla({ ...base({}), networks: { ...WEB, n: { name: 'boatradar_n', ipam: { config: [{ subnet: '169.254.169.0/24' }] } } } }).ok, 'ipam');
   assert.ok(!controlla(base({ mem_limit: String(8 * 1024 ** 3) })).ok, 'oltre 3 GB');
@@ -152,11 +152,11 @@ test('cancello: deploy-gate-add-key limita la chiave e non chiude fuori Lorenzo'
   assert.deepStrictEqual(righe, [mio, `restrict,command="/usr/local/sbin/deploy-gate freeway" ${fw}`]);
   assert.strictEqual(fs.readFileSync(admin, 'utf8').trim(), mio.split(' ')[1], 'la chiave di Lorenzo è registrata come amministrazione');
   assert.notStrictEqual(add('freeway', mio).status, 0, 'la chiave di Lorenzo non si lega');
-  const dr = key('dressit_deploy');
+  const dr = key('drivenow_deploy');
   fs.appendFileSync(ak, `${dr}\n`);
-  fs.writeFileSync(path.join(d, 'conf', 'dressit.conf'), 'HOST=x\n');
-  assert.strictEqual(add('dressit', dr).status, 0, 'un\'altra chiave di progetto si lega');
-  assert.notStrictEqual(add('dressit', mio).status, 0, 'neanche con altre chiavi senza limiti in giro');
+  fs.writeFileSync(path.join(d, 'conf', 'drivenow.conf'), 'HOST=x\n');
+  assert.strictEqual(add('drivenow', dr).status, 0, 'un\'altra chiave di progetto si lega');
+  assert.notStrictEqual(add('drivenow', mio).status, 0, 'neanche con altre chiavi senza limiti in giro');
   assert.notStrictEqual(add('boatradar', fw).status, 0, 'progetto senza configurazione');
   assert.notStrictEqual(add('freeway', 'ssh-ed25519 AAAA x').status, 0);
   assert.notStrictEqual(add('freeway', `${fw}\n${mio}`).status, 0, 'una sola chiave per volta');
@@ -165,7 +165,7 @@ test('cancello: deploy-gate-add-key limita la chiave e non chiude fuori Lorenzo'
 test('cancello: un file per progetto con indirizzo, container e prefisso validi', () => {
   const dir = path.join(VM, 'progetti');
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.conf'));
-  for (const p of ['boatradar', 'freeway', 'dressit', 'quanttradingsystem', 'drivenow']) assert.ok(files.includes(`${p}.conf`), p);
+  for (const p of ['boatradar', 'freeway', 'quanttradingsystem', 'drivenow']) assert.ok(files.includes(`${p}.conf`), p);
   for (const f of files) {
     const app = f.replace(/\.conf$/, '');
     const v = Object.fromEntries(fs.readFileSync(path.join(dir, f), 'utf8').split('\n')

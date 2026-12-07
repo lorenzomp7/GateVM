@@ -1,6 +1,6 @@
 # GateVM
 
-Cancello delle chiavi di deploy della VM Oracle in comune a BoatRadar, FreeWay, DressIt, QuantTradingSystem e DriveNow.
+Cancello delle chiavi di deploy della VM Oracle in comune a BoatRadar, FreeWay, QuantTradingSystem e DriveNow.
 Cosa fa, cosa c'è sulla VM e come si installa: `README.md`. Lavora su `main_claude` salvo indicazione diversa;
 `main` e `main_claude` restano allineati.
 
