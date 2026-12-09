@@ -403,15 +403,15 @@ test('segreti: niente falsi allarmi su segnaposto, chiavi pubbliche e binari', (
   binario[0] = 0;
   const d = repoProva({ 'note.md': righe.join('\n') + '\n', 'dati.bin': binario, 'chiavi/boatradar_deploy.pub': 'x\n',
     'certs/server.pem': 'x\n', 'certs/server.key': 'x\n', 'id_ed25519.pub': 'x\n', 'deploy.sh': 'x\n',
-    'chiavi/DRIVENOW_DEPLOY.PUB': 'x\n' });
+    'chiavi/DRIVENOW_DEPLOY.PUB': 'x\n', 'scripts/post_deploy.sh': 'x\n', 'tests/test_deploy.py': 'x\n' });
   const r = segreti(d);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.match(r.stdout, /8 file controllati, nessun segreto/);
+  assert.match(r.stdout, /10 file controllati, nessun segreto/);
 });
 
 test('segreti: i file di chiave si segnalano dal nome, anche vuoti; eccezione per un keystore di debug', () => {
   const nomi = ['id_rsa', 'id_ed25519', 'id_ecdsa_sk', 'chiavi/boatradar_deploy', 'BOATRADAR_DEPLOY', 'chiavi/freeway_deploy.key',
-    'scripts/post_deploy.sh', 'x.ppk', 'a.p12', 'b.PFX', 'release.jks', 'android/app/debug.keystore'];
+    'freeway_deploy.txt', 'x.ppk', 'a.p12', 'b.PFX', 'release.jks', 'android/app/debug.keystore'];
   const d = repoProva(Object.fromEntries(nomi.map((n) => [n, 'x\n'])));
   const r = segreti(d);
   assert.strictEqual(r.status, 1, r.stderr);

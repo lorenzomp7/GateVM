@@ -17,7 +17,8 @@ Cosa cerca (MODELLI, una riga alla volta): chiavi private (PEM, anche codificate
 all'inizio del testo codificato, OpenSSH anche senza intestazione, PuTTY, service account di Google), token di GitHub, chiavi di Anthropic, OpenRouter, OpenAI, xAI e
 Google, chiavi dei servizi usati dai progetti (aisstream, HERE, openrouteservice, TomTom, CARTO) e chiavi di API
 generiche scritte accanto al loro nome, anche con prefissi come quelli di Vite o Expo, chiavi e token negli indirizzi.
-Per nome (NOMI_CHIAVE): file di chiavi SSH, *_deploy senza estensione o con un'estensione diversa da .pub, PuTTY, PKCS#12 e keystore Java/Android.
+Per nome (NOMI_CHIAVE): file di chiavi SSH, *_deploy senza estensione o con .key, .pem, .priv o .txt, PuTTY, PKCS#12
+e keystore Java/Android.
 I valori che sembrano finti (lettere ripetute, sequenze, «esempio», «placeholder»…) non contano, tranne per le
 chiavi private, che contano sempre e non hanno eccezioni. Un valore finto che serve davvero, per esempio in un test,
 si costruisce con concatenazioni oppure si aggiunge a ECCEZIONI.
@@ -83,8 +84,9 @@ FINTO = re.compile(r'(?i)(.)\1{7}|abcdefgh|bcdefghi|12345678|23456789|esempio|ex
                    r'|chiave-di')
 CIFRA_O_LETTERA = {CIFRA: (re.compile(r'[0-9]'),), VALORE: (re.compile(r'[0-9]'), re.compile(r'[A-Za-z]'))}
 # per nome del file (solo il nome, non la cartella): .pem e .key no, ci pensa il contenuto
-# *_deploy senza estensione o con un'estensione diversa da .pub (anche uno script come post_deploy: va in ECCEZIONI)
-NOMI_CHIAVE = re.compile(r'^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$|(?i:_deploy(?:\.(?!pub$)[^.]+)?)$'
+# *_deploy senza estensione o con un'estensione da chiave (.pub e le altre, come .py o .sh, no): uno script senza
+# estensione chiamato *_deploy va in ECCEZIONI
+NOMI_CHIAVE = re.compile(r'^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$|(?i:_deploy(?:\.(?:key|pem|priv|txt))?)$'
                          r'|(?i:\.(?:ppk|p12|pfx|jks|keystore))$')
 
 # Valori segnalati che non sono segreti: (percorso dalla radice della repo, impronta stampata dal controllo, motivo).
