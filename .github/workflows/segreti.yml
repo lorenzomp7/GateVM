@@ -1,0 +1,21 @@
+# Nessuna chiave privata o token nei file tracciati (scripts/controlla_segreti.py, solo Python, niente rete né VM).
+name: Segreti
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  segreti:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Controllo dei segreti
+        run: python3 scripts/controlla_segreti.py

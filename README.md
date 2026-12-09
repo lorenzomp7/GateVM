@@ -116,3 +116,12 @@ con la chiave di BoatRadar ancora senza limiti; non serve più ed è stato tolto
 
 `npm test` (Node ≥ 22, Python 3 e bash; `docker compose` facoltativo: senza, due test si saltano). Gira anche in CI.
 `test/fixtures/boatradar/deploy/compose.yml` è una copia di quello di BoatRadar: se BoatRadar lo cambia, va ricopiato.
+
+### Segreti
+
+`python3 scripts/controlla_segreti.py` (solo Python, niente rete) controlla che nei file tracciati non ci siano chiavi
+private, token o chiavi di API; lo fa anche il workflow «Segreti» a ogni push e pull request. Stampa dove e di che tipo,
+mai il valore. Guarda i file di oggi, non la storia git: una chiave finita in un commit è esposta comunque e va cambiata.
+Nei test una chiave finta si costruisce a pezzi; se un valore segnalato non è un segreto si aggiunge a `ECCEZIONI` nello
+script (percorso, impronta stampata, motivo). Lo script è identico in tutte le repo di Lorenzo: si cambia in una e si
+ricopia nelle altre. Non va sulla VM.
