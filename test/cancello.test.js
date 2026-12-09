@@ -265,9 +265,16 @@ test('repo: nessuna chiave privata né file di chiave tra i file tracciati', () 
 // Segreti: scripts/controlla_segreti.py (copia identica in tutte le repo). I campioni si costruiscono qui a pezzi,
 // così nemmeno questo file contiene una chiave intera.
 const SEGRETI = path.join(VM, 'scripts', 'controlla_segreti.py');
-const segreti = (dir, script = SEGRETI) => spawnSync('python3', [script, dir], { encoding: 'utf8' });
-// copia del filtro dei valori finti dello script: un campione che ci cade non proverebbe niente
-const FINTI = /(.)\1{7}|abcdefgh|bcdefghi|12345678|23456789|esempio|example|placeholder|dummy|finta|prova|chiave-di/i;
+const segreti = (dir, script = SEGRETI, env) => spawnSync('python3', [script, dir], { encoding: 'utf8', env });
+// il filtro dei valori finti letto dallo script (FINTO): un campione che ci cade non proverebbe niente
+const FINTI = (() => {
+  const r = spawnSync('python3', ['-B', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import controlla_segreti as c; print(c.FINTO.pattern)',
+    path.dirname(SEGRETI)], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const p = r.stdout.trim();
+  assert.ok(p.startsWith('(?i)'), p);
+  return new RegExp(p.slice(4), 'i');
+})();
 const finta = (seme, n, hex = false) => {
   let s = '';
   for (let i = 0; s.length < n; i++) {
@@ -291,14 +298,27 @@ function repoProva(file) {
 const TRATTINI = '-'.repeat(5);
 const privata = (tipo) => `${TRATTINI}BEGIN ${tipo}PRIVATE KEY${TRATTINI}`;
 const tokenGitHub = (seme) => 'gh' + 'p_' + finta(seme, 36);
+const segnalazioni = (stderr) => stderr.split('\n').filter((l) => /^\S+:[0-9]+: /.test(l));
+// copia dello script in una cartella a parte, con un pezzo di sorgente cambiato (ECCEZIONI)
+const SORGENTE = fs.readFileSync(SEGRETI, 'utf8');
+const copiaScript = (da, a) => {
+  assert.strictEqual(SORGENTE.split(da).length, 2, da);
+  const f = path.join(tmp(), 'controlla_segreti.py');
+  fs.writeFileSync(f, SORGENTE.replace(da, a));
+  return f;
+};
+const conEccezione = (voce) => copiaScript('ECCEZIONI = [', `ECCEZIONI = [${voce},`);
 
-test('segreti: la repo di oggi passa', () => {
+test('segreti: la repo di oggi passa, script compreso', () => {
   const r = segreti(VM);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.match(r.stdout, /nessun segreto/);
+  const tracciati = spawnSync('git', ['ls-files'], { cwd: VM, encoding: 'utf8' }).stdout.split('\n').filter(Boolean)
+    .filter((f) => fs.existsSync(path.join(VM, f)));
+  assert.match(r.stdout, new RegExp(`^controlla_segreti: ${tracciati.length} file controllati, nessun segreto$`, 'm'));
 });
 
 test('segreti: una chiave finta di ogni tipo fa fallire il controllo, senza stamparla', () => {
+  const v = (seme, n = 40) => finta(seme, n);
   const campioni = [
     ['chiave privata', privata('OPENSSH ')],
     ['chiave privata', privata('RSA ')],
@@ -321,7 +341,23 @@ test('segreti: una chiave finta di ogni tipo fa fallire il controllo, senza stam
     ['chiave di servizio', "ORS_API_KEY='" + finta('ors', 56, true) + "'"],
     ['chiave di servizio', 'tomtomKey: "' + finta('tt', 32) + '"'],
     ['chiave di servizio', 'CARTO_API_KEY=' + finta('carto', 40)],
+    // prefissi dei framework, nomi con il servizio dentro, separatori e backtick
+    ['chiave di servizio', 'VITE_HERE_API_KEY=' + v('vite')],
+    ['chiave di servizio', 'REACT_APP_TOMTOM_KEY=' + v('react')],
+    ['chiave di servizio', 'EXPO_PUBLIC_ORS_API_KEY="' + v('expo') + '"'],
+    ['chiave di servizio', 'NEXT_PUBLIC_CARTO_TOKEN: ' + v('next')],
+    ['chiave di servizio', "config.here.apiKey = '" + v('cfg') + "'"],
+    ['chiave di servizio', 'tomtom-api-key: ' + v('tomtom')],
+    ['chiave di servizio', 'const aisstreamKey = `' + v('bt') + '`'],
+    // nome generico esatto
+    ['chiave di API', 'VITE_API_KEY=' + v('vapi')],
+    ['chiave di API', '{"APIKey": "' + v('aismsg') + '"}'],
+    ['chiave di API', 'apikey: ' + v('apikey')],
+    ['chiave di API', "api-key = '" + v('apidash') + "'"],
     ['chiave in un indirizzo', 'https://router.hereapi.com/v8/routes?api' + 'Key=' + finta('url', 43)],
+    ['chiave in un indirizzo', 'https://servizio.invalid/feed?x=1&access' + '_token=' + finta('at', 40)],
+    ['chiave privata in base64', Buffer.from(`${privata('RSA ')}\n${finta('b64', 64)}\n`).toString('base64')],
+    ['chiave privata in base64', 'key: ' + Buffer.from(`${privata('')}\n`).toString('base64')],
   ];
   const utf16 = tokenGitHub('utf16');
   const d = repoProva({
@@ -330,10 +366,10 @@ test('segreti: una chiave finta di ogni tipo fa fallire il controllo, senza stam
   });
   const r = segreti(d);
   assert.strictEqual(r.status, 1, r.stderr);
-  campioni.forEach(([tipo, riga], i) => assert.ok(r.stderr.includes(`prova.txt:${i + 1}: ${tipo} (impronta `), `${tipo}: ${riga}`));
+  campioni.forEach(([tipo, riga], i) => assert.ok(r.stderr.includes(`prova.txt:${i + 1}: ${tipo} (impronta `), `${tipo}: ${riga.slice(0, 30)}`));
   assert.match(r.stderr, /^utf16\.txt:1: token GitHub \(impronta [0-9a-f]{12}\)$/m);
-  for (const v of [utf16, ...campioni.flatMap(([, riga]) => riga.match(/[A-Za-z0-9+\/=_-]{20,}/g) || [])]) {
-    assert.ok(!r.stderr.includes(v), `stampato: ${v.slice(0, 8)}…`);
+  for (const x of [utf16, ...campioni.flatMap(([, riga]) => riga.match(/[A-Za-z0-9+\/=_-]{20,}/g) || [])]) {
+    assert.ok(!r.stderr.includes(x), `stampato: ${x.slice(0, 8)}…`);
   }
 });
 
@@ -346,9 +382,18 @@ test('segreti: niente falsi allarmi su segnaposto, chiavi pubbliche e binari', (
     "AISSTREAM_KEY='chiave-di-prova'",
     'HERE_API_KEY=' + 'x'.repeat(40),
     "FILTERS_KEY = '" + finta('f', 40) + "'",
+    'VITE_HERE_API_KEY=' + 'abcdefghijklmnopqrstuvwxyz' + 'ABCDEFGHIJ0123',
+    'const apiKey = process.env.VITE_API_KEY',
+    "API_KEY_ID = '" + finta('id', 40, true) + "'",
+    "googleApiKey = '" + finta('gak', 40) + "'",
+    'API_KEY=' + 'SoloLettereSenzaNessunaCifraDentroQui',
     'Le chiavi ' + 'sk-ant-… vanno nel secret, i token ' + 'gh' + 'p_… mai nel codice',
     'cert-authority sk' + '-ssh-ed25519@openssh.com',
+    'class sk' + '-PasswordResetTokenRequestHandler',
+    'xai' + '-SoloLettereSenzaCifreDentro',
     `${TRATTINI}BEGIN PUBLIC KEY${TRATTINI}`,
+    'ca: ' + Buffer.from(`${TRATTINI}BEGIN CERTIFICATE${TRATTINI}\n${finta('cert', 64)}\n`).toString('base64'),
+    'pub: ' + Buffer.from(`${TRATTINI}BEGIN PUBLIC KEY${TRATTINI}\n${finta('pk', 64)}\n`).toString('base64'),
     `ssh-ed25519 ${pubblica.toString('base64')} boatradar-deploy`,
     'task' + '-' + finta('task', 40),
     'sk' + '-proj' + '1234567890' + 'abcdefghij',
@@ -356,30 +401,39 @@ test('segreti: niente falsi allarmi su segnaposto, chiavi pubbliche e binari', (
   ];
   const binario = crypto.randomBytes(4096);
   binario[0] = 0;
-  const d = repoProva({ 'note.md': righe.join('\n') + '\n', 'dati.bin': binario });
+  const d = repoProva({ 'note.md': righe.join('\n') + '\n', 'dati.bin': binario, 'chiavi/boatradar_deploy.pub': 'x\n',
+    'certs/server.pem': 'x\n', 'certs/server.key': 'x\n', 'id_ed25519.pub': 'x\n', 'deploy.sh': 'x\n' });
   const r = segreti(d);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.match(r.stdout, /2 file controllati, nessun segreto/);
+  assert.match(r.stdout, /7 file controllati, nessun segreto/);
 });
 
-test('segreti: un\'eccezione dichiarata passa, solo per quel valore', () => {
+test('segreti: i file di chiave si segnalano dal nome, anche vuoti; eccezione per un keystore di debug', () => {
+  const nomi = ['id_rsa', 'id_ed25519', 'id_ecdsa_sk', 'chiavi/boatradar_deploy', 'x.ppk', 'a.p12', 'b.PFX', 'release.jks',
+    'android/app/debug.keystore'];
+  const d = repoProva(Object.fromEntries(nomi.map((n) => [n, 'x\n'])));
+  const r = segreti(d);
+  assert.strictEqual(r.status, 1, r.stderr);
+  assert.strictEqual(segnalazioni(r.stderr).length, nomi.length, r.stderr);
+  for (const n of nomi) assert.ok(r.stderr.includes(`${n}:0: file di chiave (impronta `), n);
+  const imp = crypto.createHash('sha256').update('android/app/debug.keystore').digest('hex').slice(0, 12);
+  const e = segreti(d, conEccezione(`('android/app/debug.keystore', '${imp}', 'keystore di debug di Android')`));
+  assert.strictEqual(e.status, 1);
+  assert.strictEqual(segnalazioni(e.stderr).length, nomi.length - 1, e.stderr);
+  assert.doesNotMatch(e.stderr, /debug\.keystore/);
+});
+
+test('segreti: un\'eccezione dichiarata passa, solo per quel valore; quelle inutili si segnalano', () => {
   const primo = tokenGitHub('eccezione1');
   const d = repoProva({ 'prova.txt': `${primo}\n` });
   const r = segreti(d);
   assert.strictEqual(r.status, 1, r.stderr);
   const imp = r.stderr.match(/impronta ([0-9a-f]{12})/)[1];
-  const src = fs.readFileSync(SEGRETI, 'utf8');
-  assert.strictEqual(src.split('ECCEZIONI = [').length, 2, 'una sola lista ECCEZIONI');
-  const copia = (voce) => {
-    const f = path.join(tmp(), 'controlla_segreti.py');
-    fs.writeFileSync(f, src.replace('ECCEZIONI = [', `ECCEZIONI = [${voce},`));
-    return f;
-  };
-  const conEccezione = copia(`('prova.txt', '${imp}', 'campione finto del test')`);
-  const ok = segreti(d, conEccezione);
+  const ok = segreti(d, conEccezione(`('prova.txt', '${imp}', 'campione finto del test')`));
   assert.strictEqual(ok.status, 0, ok.stderr);
+  assert.doesNotMatch(ok.stderr, /non serve più/);
   fs.writeFileSync(path.join(d, 'prova.txt'), `${primo}\n${tokenGitHub('eccezione2')}\n`);
-  const due = segreti(d, conEccezione);
+  const due = segreti(d, conEccezione(`('prova.txt', '${imp}', 'campione finto del test')`));
   assert.strictEqual(due.status, 1, 'un altro token nello stesso file');
   assert.match(due.stderr, /^prova\.txt:2: token GitHub/m);
   assert.doesNotMatch(due.stderr, /^prova\.txt:1:/m);
@@ -387,38 +441,82 @@ test('segreti: un\'eccezione dichiarata passa, solo per quel valore', () => {
   const rk = segreti(k);
   assert.strictEqual(rk.status, 1, rk.stderr);
   const impK = rk.stderr.match(/impronta ([0-9a-f]{12})/)[1];
-  assert.strictEqual(segreti(k, copia(`('chiave.txt', '${impK}', 'non vale')`)).status, 1, 'le chiavi private non hanno eccezioni');
-  assert.strictEqual(segreti(d, copia(`('prova.txt', '${imp}', '')`)).status, 2, 'eccezione senza motivo');
-  assert.strictEqual(segreti(d, copia(`('prova.txt', '${imp.slice(1)}', 'corta')`)).status, 2, 'impronta corta');
+  assert.strictEqual(segreti(k, conEccezione(`('chiave.txt', '${impK}', 'non vale')`)).status, 1, 'le chiavi private non hanno eccezioni');
+  // un'eccezione che non serve: avviso, l'uscita non cambia
+  const pulita = repoProva({ 'prova.txt': 'niente\n' });
+  const inutile = segreti(pulita, conEccezione(`('prova.txt', '${imp}', 'non serve più')`));
+  assert.strictEqual(inutile.status, 0, inutile.stderr);
+  assert.match(inutile.stderr, /ECCEZIONI, voce n\. 1 \(prova\.txt\): non serve più/);
 });
 
-test('segreti: lo script non scatta su se stesso e salta solo se stesso', () => {
-  const d = repoProva({ 'scripts/controlla_segreti.py': fs.readFileSync(SEGRETI), 'altro.txt': `${tokenGitHub('altro')}\n` });
-  const vero = segreti(d);
-  assert.strictEqual(vero.status, 1, vero.stderr);
-  const righe = vero.stderr.split('\n').filter((l) => /^\S+:[0-9]+: /.test(l));
-  assert.strictEqual(righe.length, 1, vero.stderr);
-  assert.match(righe[0], /^altro\.txt:1: token GitHub \(impronta [0-9a-f]{12}\)$/);
-  const copia = segreti(d, path.join(d, 'scripts', 'controlla_segreti.py'));
-  assert.strictEqual(copia.status, 1, copia.stderr);
-  assert.strictEqual(copia.stderr, vero.stderr);
-  // senza segreti: la copia salta solo se stessa, lo script vero controlla anche la copia
-  fs.writeFileSync(path.join(d, 'altro.txt'), 'niente\n');
+test('segreti: ECCEZIONI scritta male ferma il controllo (uscita 2) senza stampare la voce', () => {
+  const d = repoProva({ 'prova.txt': 'niente\n' });
+  const token = tokenGitHub('al-posto-dell-impronta');
+  const voce = segreti(d, conEccezione(`('prova.txt', 'a1b2c3d4e5f6', 'ok'), ('prova.txt', '${token}', 'token incollato per sbaglio')`));
+  assert.strictEqual(voce.status, 2, voce.stderr);
+  assert.match(voce.stderr, /ECCEZIONI, voce n\. 2: impronta non valida/);
+  assert.ok(!voce.stderr.includes(token) && !voce.stdout.includes(token), 'il token non si stampa');
+  assert.ok(!voce.stderr.includes('incollato'), 'la voce non si stampa');
+  for (const [nome, v] of [['motivo vuoto', `('prova.txt', 'a1b2c3d4e5f6', '')`], ['percorso vuoto', `(' ', 'a1b2c3d4e5f6', 'x')`],
+    ['impronta corta', `('prova.txt', 'a1b2c3d4e5f', 'x')`], ['due campi', `('prova.txt', 'a1b2c3d4e5f6')`]]) {
+    assert.strictEqual(segreti(d, conEccezione(v)).status, 2, nome);
+  }
+  const lista = segreti(d, copiaScript('ECCEZIONI = [', "ECCEZIONI = 'non una lista' or ["));
+  assert.strictEqual(lista.status, 2, lista.stderr);
+  assert.match(lista.stderr, /ECCEZIONI deve essere una lista/);
+  assert.doesNotMatch(lista.stderr, /Traceback/);
+});
+
+test('segreti: lo script controlla anche se stesso (un token nella copia tracciata fa fallire)', () => {
+  const copiaNellaRepo = path.join('scripts', 'controlla_segreti.py');
+  const d = repoProva({ [copiaNellaRepo]: SORGENTE, 'altro.txt': 'niente\n' });
+  const daSola = path.join(d, copiaNellaRepo);
   assert.match(segreti(d).stdout, /2 file controllati, nessun segreto/);
-  assert.match(segreti(d, path.join(d, 'scripts', 'controlla_segreti.py')).stdout, /1 file controllati, nessun segreto/);
+  assert.match(segreti(d, daSola).stdout, /2 file controllati, nessun segreto/, 'la copia si controlla da sola');
+  fs.appendFileSync(daSola, `# ${tokenGitHub('commento')}\n`);
+  const n = SORGENTE.split('\n').length;
+  for (const r of [segreti(d), segreti(d, daSola)]) {
+    assert.strictEqual(r.status, 1, r.stderr);
+    assert.deepStrictEqual(segnalazioni(r.stderr).map((l) => l.replace(/ \(impronta .*/, '')), [`${copiaNellaRepo}:${n}: token GitHub`]);
+  }
 });
 
-test('segreti: uso sbagliato', () => {
-  assert.strictEqual(segreti(tmp()).status, 2, 'cartella fuori da git');
+test('segreti: un file che non si legge ferma il controllo (uscita 2) ma le segnalazioni si stampano', () => {
+  const d = repoProva({ 'a.txt': `${tokenGitHub('illeggibile')}\n`, 'rotto.txt': 'x\n', 'z.txt': `${tokenGitHub('dopo')}\n` });
+  // open() che fallisce su rotto.txt: da root chmod non basta
+  const codice = `import builtins, runpy, sys
+apri = builtins.open
+def open(f, *a, **k):
+    if str(f).endswith('rotto.txt'):
+        raise PermissionError(13, 'Permission denied', str(f))
+    return apri(f, *a, **k)
+builtins.open = open
+sys.argv = [sys.argv[1], sys.argv[2]]
+runpy.run_path(sys.argv[0], run_name='__main__')`;
+  const r = spawnSync('python3', ['-B', '-c', codice, SEGRETI, d], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 2, r.stderr);
+  assert.match(r.stderr, /rotto\.txt: non si legge/);
+  assert.match(r.stderr, /^a\.txt:1: token GitHub/m);
+  assert.match(r.stderr, /^z\.txt:1: token GitHub/m, 'continua con gli altri file');
+});
+
+test('segreti: uso sbagliato e messaggi di git', () => {
+  const fuori = segreti(tmp(), SEGRETI, { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' });
+  assert.strictEqual(fuori.status, 2, 'cartella fuori da git');
+  assert.match(fuori.stderr, /git rev-parse non riuscito: .*not a git repository/i);
+  assert.strictEqual(segreti(path.join(tmp(), 'non-esiste')).status, 2, 'cartella che non esiste');
   assert.strictEqual(spawnSync('python3', [SEGRETI, VM, VM], { encoding: 'utf8' }).status, 2, 'due argomenti');
 });
 
-test('segreti.yml: su push e pull request, solo lettura, niente segreti né VM', () => {
+test('segreti.yml: su push e pull request, solo lettura, niente segreti né VM; test.yml compila lo script', () => {
   const wf = fs.readFileSync(path.join(VM, '.github', 'workflows', 'segreti.yml'), 'utf8');
   assert.match(wf, /^on:\n  push:\n  pull_request:/m);
   assert.match(wf, /permissions:\n  contents: read/);
+  assert.match(wf, /persist-credentials: false/);
   assert.match(wf, /python3 scripts\/controlla_segreti\.py/);
   assert.doesNotMatch(wf, /secrets\.|ssh /);
+  const t = fs.readFileSync(path.join(VM, '.github', 'workflows', 'test.yml'), 'utf8');
+  assert.match(t, /python3 -m py_compile cancello\.py scripts\/controlla_segreti\.py/);
 });
 
 test('progetti: @DOMINIO@ diventa il dominio dato con DOMINIO e il dominio resta in dominio', () => {

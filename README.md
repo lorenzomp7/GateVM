@@ -119,9 +119,14 @@ con la chiave di BoatRadar ancora senza limiti; non serve più ed è stato tolto
 
 ### Segreti
 
-`python3 scripts/controlla_segreti.py` (solo Python, niente rete) controlla che nei file tracciati non ci siano chiavi
-private, token o chiavi di API; lo fa anche il workflow «Segreti» a ogni push e pull request. Stampa dove e di che tipo,
-mai il valore. Guarda i file di oggi, non la storia git: una chiave finita in un commit è esposta comunque e va cambiata.
-Nei test una chiave finta si costruisce a pezzi; se un valore segnalato non è un segreto si aggiunge a `ECCEZIONI` nello
-script (percorso, impronta stampata, motivo). Lo script è identico in tutte le repo di Lorenzo: si cambia in una e si
-ricopia nelle altre. Non va sulla VM.
+`python3 scripts/controlla_segreti.py` (su Windows `py` o `python` al posto di `python3`; solo Python, niente rete)
+controlla che nei file tracciati non ci siano chiavi private, token, chiavi di API o file di chiave (riconosciuti dal
+nome); lo fa anche il workflow «Segreti» a ogni push e pull request. Stampa dove e di che tipo, mai il valore.
+Controlla i file tracciati con il contenuto che hanno sul disco, script compreso: non la storia git e non la versione
+messa nell'indice con `git add` se poi il file è cambiato (in CI coincidono). Una chiave finita in un commit è esposta
+comunque e va cambiata.
+Nei test una chiave finta si costruisce a pezzi. Se un valore segnalato non è un segreto si aggiunge a `ECCEZIONI`
+nello script, con percorso, impronta stampata e motivo: per esempio le chiavi web di Firebase e `google-services.json`
+di Android, che vengono segnalati anche se sono fatti per stare nell'app, o un keystore di debug. Per le
+chiavi private non esistono eccezioni. Lo script è identico in tutte le repo di Lorenzo: si cambia in una e si ricopia
+nelle altre. Non va sulla VM.

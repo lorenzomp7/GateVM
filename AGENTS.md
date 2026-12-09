@@ -9,8 +9,8 @@ Cosa fa, cosa c'è sulla VM e come si installa: `README.md`. Lavora su `main_cla
 - È codice di sicurezza: ogni modifica a `cancello.py`, `deploy.sh`, `cancello.sh` o `aggiungi-chiave.sh` va con un test
   in `test/cancello.test.js` e con una revisione indipendente del diff prima di chiudere.
 - Nessun segreto in questa repo (è pubblica): solo chiavi pubbliche negli esempi, mai private.
-- I segreti li cerca `scripts/controlla_segreti.py` (copia identica in tutte le repo di lorenzomp7, workflow «Segreti»):
-  nei test i campioni di chiavi si costruiscono con concatenazioni, mai interi nel sorgente.
+- I segreti li cerca `scripts/controlla_segreti.py` (copia identica in tutte le repo di lorenzomp7, workflow «Segreti»;
+  controlla anche se stesso): nei test i campioni di chiavi si costruiscono con concatenazioni, mai interi nel sorgente.
 - Nemmeno l'indirizzo della VM, né l'IP né il dominio sslip.io con i trattini: nei `.conf` va `@DOMINIO@`
   (lo controlla un test).
 - Una modifica qui non arriva sulla VM da sola: va detto all'utente che deve rilanciare l'installazione con la sua

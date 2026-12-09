@@ -22,6 +22,6 @@ jobs:
       - name: Sintassi
         run: |
           for f in *.sh; do bash -n "$f"; done
-          python3 -m py_compile cancello.py
+          python3 -m py_compile cancello.py scripts/controlla_segreti.py
       - name: Test
         run: npm test
