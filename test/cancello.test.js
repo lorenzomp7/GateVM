@@ -402,15 +402,16 @@ test('segreti: niente falsi allarmi su segnaposto, chiavi pubbliche e binari', (
   const binario = crypto.randomBytes(4096);
   binario[0] = 0;
   const d = repoProva({ 'note.md': righe.join('\n') + '\n', 'dati.bin': binario, 'chiavi/boatradar_deploy.pub': 'x\n',
-    'certs/server.pem': 'x\n', 'certs/server.key': 'x\n', 'id_ed25519.pub': 'x\n', 'deploy.sh': 'x\n' });
+    'certs/server.pem': 'x\n', 'certs/server.key': 'x\n', 'id_ed25519.pub': 'x\n', 'deploy.sh': 'x\n',
+    'chiavi/DRIVENOW_DEPLOY.PUB': 'x\n' });
   const r = segreti(d);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.match(r.stdout, /7 file controllati, nessun segreto/);
+  assert.match(r.stdout, /8 file controllati, nessun segreto/);
 });
 
 test('segreti: i file di chiave si segnalano dal nome, anche vuoti; eccezione per un keystore di debug', () => {
-  const nomi = ['id_rsa', 'id_ed25519', 'id_ecdsa_sk', 'chiavi/boatradar_deploy', 'x.ppk', 'a.p12', 'b.PFX', 'release.jks',
-    'android/app/debug.keystore'];
+  const nomi = ['id_rsa', 'id_ed25519', 'id_ecdsa_sk', 'chiavi/boatradar_deploy', 'BOATRADAR_DEPLOY', 'chiavi/freeway_deploy.key',
+    'scripts/post_deploy.sh', 'x.ppk', 'a.p12', 'b.PFX', 'release.jks', 'android/app/debug.keystore'];
   const d = repoProva(Object.fromEntries(nomi.map((n) => [n, 'x\n'])));
   const r = segreti(d);
   assert.strictEqual(r.status, 1, r.stderr);
@@ -421,6 +422,21 @@ test('segreti: i file di chiave si segnalano dal nome, anche vuoti; eccezione pe
   assert.strictEqual(e.status, 1);
   assert.strictEqual(segnalazioni(e.stderr).length, nomi.length - 1, e.stderr);
   assert.doesNotMatch(e.stderr, /debug\.keystore/);
+});
+
+test('segreti: righe lunghe e ripetitive non rallentano il controllo (niente tempo quadratico)', () => {
+  // con [a-z0-9_.-]* nel nome della chiave di servizio 40 KB costavano 3 s e 1 MB oltre 10 minuti
+  const lunghe = ['here-'.repeat(210000), 'ors.'.repeat(260000), 'tomtom_'.repeat(150000)];
+  const d = repoProva({ 'lunghe.txt': lunghe.join('\n') + '\n',
+    'chiavi.txt': `VITE_HERE_API_KEY=${finta('lenta1', 40)}\nconfig.here.apiKey = '${finta('lenta2', 40)}'\n` });
+  const inizio = Date.now();
+  const r = segreti(d);
+  const secondi = (Date.now() - inizio) / 1000;
+  assert.ok(secondi < 5, `${secondi} s`);
+  assert.strictEqual(r.status, 1, r.stderr);
+  assert.deepStrictEqual(segnalazioni(r.stderr).map((l) => l.replace(/ \(impronta .*/, '')),
+    ['chiavi.txt:1: chiave di servizio', 'chiavi.txt:1: chiave di API', 'chiavi.txt:2: chiave di servizio',
+      'chiavi.txt:2: chiave di API']);
 });
 
 test('segreti: un\'eccezione dichiarata passa, solo per quel valore; quelle inutili si segnalano', () => {

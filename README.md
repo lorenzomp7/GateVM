@@ -127,6 +127,6 @@ messa nell'indice con `git add` se poi il file è cambiato (in CI coincidono). U
 comunque e va cambiata.
 Nei test una chiave finta si costruisce a pezzi. Se un valore segnalato non è un segreto si aggiunge a `ECCEZIONI`
 nello script, con percorso, impronta stampata e motivo: per esempio le chiavi web di Firebase e `google-services.json`
-di Android, che vengono segnalati anche se sono fatti per stare nell'app, o un keystore di debug. Per le
-chiavi private non esistono eccezioni. Lo script è identico in tutte le repo di Lorenzo: si cambia in una e si ricopia
+di Android, che vengono segnalati anche se sono fatti per stare nell'app, un keystore di debug o uno script
+che finisce in `_deploy` (es. `post_deploy.sh`), segnalato come file di chiave dal nome. Per le chiavi private non esistono eccezioni. Lo script è identico in tutte le repo di Lorenzo: si cambia in una e si ricopia
 nelle altre. Non va sulla VM.

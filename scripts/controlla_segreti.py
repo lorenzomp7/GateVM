@@ -7,16 +7,17 @@ Controlla tutti i file tracciati della repo che contiene la cartella (git ls-fil
 disco adesso: non la storia git e non la versione messa nell'indice con git add se poi il file è cambiato (in CI
 coincidono). Salta i link simbolici, i submodule e i file tracciati ma cancellati; controlla anche se stesso.
 Uscita 0 = nessun segreto, 1 = trovato almeno un possibile segreto, 2 = uso sbagliato, git che non risponde, cartella
-fuori da una repo, ECCEZIONI scritta male o un file che non si legge (le segnalazioni trovate si stampano lo stesso).
+fuori da una repo, ECCEZIONI scritta male o un file che non si legge: in quest'ultimo caso l'uscita è 2 anche se ci
+sono segnalazioni, che si stampano lo stesso.
 Le segnalazioni vanno su stderr, una per riga, come «percorso:riga: tipo (impronta 1a2b3c4d5e6f)»: il segreto non si
 stampa mai, l'impronta sono i primi 12 caratteri dello sha256 del valore trovato (per i file di chiave: del percorso,
 alla riga 0).
 
-Cosa cerca (MODELLI, una riga alla volta): chiavi private (PEM, anche codificate in base64, OpenSSH anche senza
-intestazione, PuTTY, service account di Google), token di GitHub, chiavi di Anthropic, OpenRouter, OpenAI, xAI e
+Cosa cerca (MODELLI, una riga alla volta): chiavi private (PEM, anche codificate in base64 se l'intestazione è
+all'inizio del testo codificato, OpenSSH anche senza intestazione, PuTTY, service account di Google), token di GitHub, chiavi di Anthropic, OpenRouter, OpenAI, xAI e
 Google, chiavi dei servizi usati dai progetti (aisstream, HERE, openrouteservice, TomTom, CARTO) e chiavi di API
 generiche scritte accanto al loro nome, anche con prefissi come quelli di Vite o Expo, chiavi e token negli indirizzi.
-Per nome (NOMI_CHIAVE): file di chiavi SSH, chiavi di deploy senza estensione, PuTTY, PKCS#12 e keystore Java/Android.
+Per nome (NOMI_CHIAVE): file di chiavi SSH, *_deploy senza estensione o con un'estensione diversa da .pub, PuTTY, PKCS#12 e keystore Java/Android.
 I valori che sembrano finti (lettere ripetute, sequenze, «esempio», «placeholder»…) non contano, tranne per le
 chiavi private, che contano sempre e non hanno eccezioni. Un valore finto che serve davvero, per esempio in un test,
 si costruisce con concatenazioni oppure si aggiunge a ECCEZIONI.
@@ -43,7 +44,9 @@ BEGIN64 = base64.b64encode((TRATTINI + 'BEGIN ').encode()).decode()[:len(TRATTIN
 
 
 def privata_base64(valore):
-    """Il base64 trovato, decodificato, inizia con l'intestazione di una chiave privata (non pubblica o certificato)."""
+    """Il base64 trovato, decodificato, inizia con l'intestazione di una chiave privata (non pubblica o certificato).
+    Bastano i primi 200 caratteri (150 byte): l'intestazione è all'inizio."""
+    valore = valore[:200]
     valore = valore[:len(valore) // 4 * 4]
     try:
         return bool(INTESTAZIONE.match(base64.b64decode(valore).decode('latin-1')))
@@ -69,7 +72,8 @@ MODELLI = [
     ('chiave OpenAI', r'\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,}|[A-Za-z0-9]{20,})', CIFRA, None),
     ('chiave xAI', r'\bxai-[A-Za-z0-9]{20,}', CIFRA, None),
     ('chiave Google', r'\bAIza[0-9A-Za-z_\-]{35}', TOKEN, None),
-    ('chiave di servizio', NOME + r'(?i:(?:aisstream|here|ors|openrouteservice|tomtom|carto)[a-z0-9_.\-]*'
+    # {0,40} e non *: con * una riga come «here-here-…» costerebbe tempo quadratico (minuti per 1 MB)
+    ('chiave di servizio', NOME + r'(?i:(?:aisstream|here|ors|openrouteservice|tomtom|carto)[a-z0-9_.\-]{0,40}'
      r'(?:key|token))' + ASSEGNA, VALORE, None),
     ('chiave di API', NOME + r'(?i:api[._\-]?key)' + ASSEGNA, VALORE, None),
     ('chiave in un indirizzo', r'[?&](?i:api_?key|key|access_token)=([A-Za-z0-9_\-]{32,})', VALORE, None),
@@ -79,7 +83,9 @@ FINTO = re.compile(r'(?i)(.)\1{7}|abcdefgh|bcdefghi|12345678|23456789|esempio|ex
                    r'|chiave-di')
 CIFRA_O_LETTERA = {CIFRA: (re.compile(r'[0-9]'),), VALORE: (re.compile(r'[0-9]'), re.compile(r'[A-Za-z]'))}
 # per nome del file (solo il nome, non la cartella): .pem e .key no, ci pensa il contenuto
-NOMI_CHIAVE = re.compile(r'^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$|_deploy$|(?i:\.(?:ppk|p12|pfx|jks|keystore))$')
+# *_deploy senza estensione o con un'estensione diversa da .pub (anche uno script come post_deploy: va in ECCEZIONI)
+NOMI_CHIAVE = re.compile(r'^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$|(?i:_deploy(?:\.(?!pub$)[^.]+)?)$'
+                         r'|(?i:\.(?:ppk|p12|pfx|jks|keystore))$')
 
 # Valori segnalati che non sono segreti: (percorso dalla radice della repo, impronta stampata dal controllo, motivo).
 # Valgono solo per quel valore in quel file (per un file di chiave: per quel percorso); le chiavi private non ne hanno.
