@@ -25,3 +25,17 @@ jobs:
           python3 -m py_compile cancello.py scripts/controlla_segreti.py
       - name: Test
         run: npm test
+      # i workflow di questa repo (compresi i cinque comuni) con actionlint: lo scarica da GitHub Releases e ne controlla
+      # l'impronta prima di eseguirlo. Per cambiare versione: nuovo numero e nuova impronta da checksums.txt della release
+      # (rhysd/actionlint, file actionlint_<versione>_linux_amd64.tar.gz)
+      - name: actionlint
+        env:
+          ACTIONLINT_VERSIONE: "1.7.12"
+          # SEGNAPOSTO DA SOSTITUIRE con l'impronta sha256 di actionlint_<versione>_linux_amd64.tar.gz presa da
+          # checksums.txt della release: finché c'è questo testo il controllo dell'impronta fallisce
+          ACTIONLINT_SHA256: "DA_SOSTITUIRE_CON_LIMPRONTA_SHA256_DALLA_RELEASE"
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSIONE}/actionlint_${ACTIONLINT_VERSIONE}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/*.yml

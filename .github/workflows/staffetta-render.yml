@@ -1,0 +1,144 @@
+# Staffetta su Render (workflow comune di GateVM, da chiamare dalla repo del progetto con «uses:»; vedi README.md,
+# «Workflow comuni»): scrive sul servizio Render di riserva del progetto la variabile «variabile» (l'indirizzo di
+# controllo della VM Oracle) e, se è cambiata, avvia un nuovo deploy. Con la variabile Render diventa la riserva vera: il
+# programma sul servizio controlla la VM e si accende solo quando la VM non risponde; senza, Render non sa niente della VM.
+#
+# L'indirizzo contiene l'IP della VM, che non sta mai nella repo (pubblica): si ricava qui dal secret VM_HOST come
+# https://<host>.<IP con i trattini>.sslip.io<percorso> (o da «api_host», se il progetto ha un dominio), si maschera nei
+# log (::add-mask::) e passa solo da variabili d'ambiente, jq e --data-binary @- (curl -K - per la prova), mai negli
+# argomenti dei comandi.
+#
+# Il chiamante ha i trigger (a mano e al push del proprio file), i permessi (contents: read) e il gruppo di concurrency
+# (lo stesso di «Chiavi su Render», così i due non scrivono e non rideployano Render insieme); qui c'è solo il lavoro.
+# «github.event_name» è quello del chiamante: a mano senza i secret si ferma con un errore, al push lascia solo un
+# avviso. Servono i secret RENDER_API_KEY e VM_HOST (con «api_host» basta RENDER_API_KEY).
+# Sicurezza: come «Chiavi su Render» (chiavi-render.yml), prima di scrivere controlla che il servizio
+# «servizio_render_id» si chiami «servizio_render_nome» (una chiave API di Render vale per tutto l'account).
+# Costo: 0 € (repo pubblica).
+name: Staffetta su Render (comune)
+
+on:
+  workflow_call:
+    inputs:
+      servizio_render_id:
+        description: "ID del servizio Render di riserva (srv-...)"
+        type: string
+        required: true
+      servizio_render_nome:
+        description: "Nome che il servizio deve avere su Render (controllo di sicurezza)"
+        type: string
+        required: true
+      variabile:
+        description: "Nome della variabile Render che riceve l'indirizzo di controllo della VM"
+        type: string
+        required: true
+      host:
+        description: "Nome sslip.io dell'indirizzo della VM del progetto"
+        type: string
+        required: true
+      percorso:
+        description: "Percorso di controllo sulla VM"
+        type: string
+        required: false
+        default: "/health"
+      api_host:
+        description: "Dominio dell'API al posto del nome sslip.io (vuoto = sslip.io)"
+        type: string
+        required: false
+        default: ""
+    secrets:
+      RENDER_API_KEY:
+        description: "Chiave API di Render"
+        required: false
+      VM_HOST:
+        description: "IP della VM (mai scritto nella repo)"
+        required: false
+
+jobs:
+  imposta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      RENDER_API: https://api.render.com/v1
+      RENDER_SERVICE_ID: ${{ inputs.servizio_render_id }}
+      RENDER_SERVICE_NAME: ${{ inputs.servizio_render_nome }}
+      VARIABILE: ${{ inputs.variabile }}
+      HOST: ${{ inputs.host }}
+      PERCORSO: ${{ inputs.percorso }}
+      API_HOST: ${{ inputs.api_host }}
+      EVENTO: ${{ github.event_name }}
+    steps:
+      - name: Scrivi la variabile su Render
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          VM_HOST: ${{ secrets.VM_HOST }}
+        run: |
+          set -euo pipefail
+          [[ "$RENDER_SERVICE_ID" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "::error::servizio_render_id non valido"; exit 1; }
+          [[ "$VARIABILE" =~ ^[A-Za-z][A-Za-z0-9_]*$ ]] || { echo "::error::variabile non valida"; exit 1; }
+          [[ "$HOST" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::host non valido"; exit 1; }
+          [[ "$PERCORSO" =~ ^/[A-Za-z0-9._~/?=\&%-]*$ ]] || { echo "::error::percorso non valido"; exit 1; }
+          [[ -z "$API_HOST" || "$API_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo "::error::api_host non valido"; exit 1; }
+          # con un dominio il secret VM_HOST non serve
+          necessari=(RENDER_API_KEY)
+          [ -n "$API_HOST" ] || necessari+=(VM_HOST)
+          for s in "${necessari[@]}"; do
+            if [ -z "${!s:-}" ]; then
+              if [ "$EVENTO" = workflow_dispatch ]; then
+                echo "::error::Manca il secret $s (RENDER_API_KEY: Render → Account Settings → API Keys; VM_HOST: IP della VM) in Settings → Secrets and variables → Actions → Secrets: aggiungilo e rilancia."
+                exit 1
+              fi
+              echo "::notice::Manca il secret $s: $VARIABILE non scritta."
+              exit 0
+            fi
+          done
+          ip="${VM_HOST//./-}"
+          [ -z "$VM_HOST" ] || echo "::add-mask::${VM_HOST//./-}"
+          VALORE="https://${API_HOST:-$HOST.$ip.sslip.io}$PERCORSO"
+          echo "::add-mask::$VALORE"
+          export VALORE
+
+          # Prova facoltativa: la VM risponde adesso? Solo il codice HTTP; l'indirizzo passa da stdin (curl -K -).
+          prova="$(printf 'url = "%s"\n' "$VALORE" | curl -sS -K - -o /dev/null --max-time 20 -w '%{http_code}' 2>/dev/null)" || prova=000
+          if [ "$prova" = 200 ]; then echo "VM: il controllo risponde (HTTP 200)."; else
+            echo "::warning::Il controllo della VM ora non risponde (HTTP $prova): la variabile si scrive lo stesso."; fi
+
+          cur="$(mktemp)"
+          hdr="$(mktemp)"
+          trap 'rm -f "$cur" "$hdr"' EXIT
+          printf 'Authorization: Bearer %s\n' "$RENDER_API_KEY" > "$hdr"
+          rc=(-sS --max-time 30 --retry 2 -H @"$hdr")
+          svc="$RENDER_API/services/$RENDER_SERVICE_ID"
+          code="$(curl "${rc[@]}" -o "$cur" -w '%{http_code}' -H 'Accept: application/json' "$svc")" || code=000
+          nome="$(jq -r '.name // .service.name // empty' "$cur" 2>/dev/null || true)"
+          if [ "$code" != 200 ] || [ -z "$nome" ] || [ "$nome" != "$RENDER_SERVICE_NAME" ]; then
+            echo "::error::Il servizio $RENDER_SERVICE_ID non risponde come «$RENDER_SERVICE_NAME» (HTTP $code, nome «$nome»): $VARIABILE non scritta."
+            exit 1
+          fi
+
+          url="$svc/env-vars/$VARIABILE"
+          : > "$cur"
+          code="$(curl "${rc[@]}" -o "$cur" -w '%{http_code}' -H 'Accept: application/json' "$url")" || code=000
+          if [ "$code" = 200 ] && jq -e '(.value // .envVar.value // null) == env.VALORE' "$cur" >/dev/null 2>&1; then
+            echo "$VARIABILE: già uguale su Render: nessun deploy."
+            exit 0
+          fi
+          : > "$cur"
+          code="$(jq -n '{value: env.VALORE}' \
+            | curl "${rc[@]}" -o "$cur" -w '%{http_code}' -X PUT "$url" -H 'Content-Type: application/json' --data-binary @-)" || code=000
+          if [ "$code" != 200 ]; then
+            if [ "$code" = 000 ]; then echo "::error::$VARIABILE: Render non ha risposto."; else
+              echo "::error::$VARIABILE: Render ha rifiutato l'aggiornamento (HTTP $code): $(jq -r '.message // empty' "$cur" 2>/dev/null || true)"; fi
+            exit 1
+          fi
+          echo "$VARIABILE: aggiornata su Render."
+
+          : > "$cur"
+          # senza --retry: un deploy ripetuto dopo un errore di rete potrebbe partire due volte
+          code="$(curl -sS --max-time 30 -H @"$hdr" -o "$cur" -w '%{http_code}' -X POST "$svc/deploys" -H 'Content-Type: application/json' --data '{}')" || code=000
+          case "$code" in
+            200|201|202) echo "Render: deploy avviato." ;;
+            *) echo "::error::Render: deploy non avviato (HTTP $code): $(jq -r '.message // empty' "$cur" 2>/dev/null || true)"; exit 1 ;;
+          esac

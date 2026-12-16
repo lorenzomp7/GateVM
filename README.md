@@ -102,8 +102,49 @@ Togliere un file da `progetti/` non lo toglie dalla VM: va cancellato a mano da 
    Get-Content "$HOME\.ssh\<progetto>_deploy.pub" | ssh -i "$HOME\.ssh\oracle-vm.key" ubuntu@<IP della VM> "sudo deploy-gate-add-key <progetto>"
    ```
    La chiave privata (`$HOME\.ssh\<progetto>_deploy`) va nel secret `VM_SSH_KEY` della repo del progetto.
-4. Nella repo del progetto il workflow «Deploy backend» che manda il pacchetto con `ssh … deploy < pacchetto.tgz`
-   (esempio: `.github/workflows/deploy-backend.yml` di BoatRadar).
+4. Nella repo del progetto il workflow «Deploy backend» che chiama `deploy-progetto.yml` di questa repo («Workflow comuni»,
+   qui sotto): `app`, `pacchetto`, `controlli` e le chiavi dell'app, senza copiare i passi. Se un progetto non può usarlo,
+   il suo workflow deve comunque mandare il pacchetto con `ssh … deploy < pacchetto.tgz`.
+
+## Workflow comuni
+
+In `.github/workflows/` ci sono cinque workflow riusabili (`on: workflow_call`), che le repo dei progetti chiamano con
+`uses:` invece di tenerne una copia ciascuna. Non installano niente sulla VM: parlano solo al cancello (`check`, `deploy`).
+Ogni progetto resta separato: nessun nome, ID o indirizzo di progetto sta qui, ma nel file chiamante della sua repo.
+
+| File | Fa | Ingressi principali | Secret |
+|---|---|---|---|
+| `deploy-progetto.yml` | test, `deploy/.env`, chiave SSH, pacchetto al cancello, controlli | `app`, `pacchetto`, `controlli`, `chiavi`, `obbligatorie`, `lunghezza_minima`, `valori`, `test`, `python`, `node`, `host`, `api_host`, `vm_user` | `VM_HOST`, `VM_SSH_KEY`, `VALORE_1..4` |
+| `sentinella.yml` | controlla la VM ogni 3 min, sveglia Render se è giù, issue, si rimette in coda | `vm_apps`, `render_host`, `render_percorso`, `api_host`, `controllo_jq`, `riepilogo_jq`, `titolo_issue`, `testo_issue`, `intervallo`, `durata` | `VM_HOST` |
+| `guardia-sentinella.yml` | riavvia la sentinella se la catena si ferma | `dopo`, `giri`, `pausa`, `nome_sentinella`, `file_sentinella` | nessuno |
+| `chiavi-render.yml` | copia i secret nelle variabili del servizio Render di riserva | `servizio_render_id`, `servizio_render_nome`, `chiavi`, `obbligatorie` | `RENDER_API_KEY`, `VALORE_1..4` |
+| `staffetta-render.yml` | scrive su Render l'indirizzo di controllo della VM | `servizio_render_id`, `servizio_render_nome`, `variabile`, `host`, `percorso`, `api_host` | `RENDER_API_KEY`, `VM_HOST` |
+
+Come chiamarli (nel job del chiamante, che tiene `on:`, `permissions` e `concurrency`):
+
+```yaml
+jobs:
+  deploy:
+    uses: lorenzomp7/GateVM/.github/workflows/deploy-progetto.yml@<SHA> # claude/gatevm-5
+    with:
+      app: esempio
+    secrets:
+      VM_HOST: ${{ secrets.VM_HOST }}
+      VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+```
+
+- **Secret espliciti**, mai `secrets: inherit`: il chiamante passa uno per uno solo quelli dell'elenco. I secret dell'app
+  hanno nomi diversi da progetto a progetto: vanno nei posti `VALORE_1..VALORE_4` e i loro nomi, nello stesso ordine, in
+  `chiavi` (al massimo 4, MAIUSCOLI, né riservati come `PATH` o `RENDER_*`). Un valore con apice o a capo ferma il
+  deploy senza stamparlo; uno vuoto non scrive la riga.
+- `github.*`, `vars.*` e il checkout sono quelli del chiamante. I valori di un progetto (host Render, testi, ID e nome del
+  servizio Render, `paths`, cron) stanno nel chiamante.
+- **Riferimento con lo SHA** del commit (40 caratteri, con il nome del branch nel commento), non con il branch: una
+  modifica di GateVM non cambia da sola un progetto. Il tag `v1` si crea solo dopo l'ok di Lorenzo; da allora i chiamanti
+  scrivono `@v1`.
+- Il chiamante in un'altra repo funziona solo se in Settings → Actions → General i workflow riusabili di `lorenzomp7`
+  sono ammessi.
+- I workflow si controllano con `npm test` (testo e passi con bash, curl e gh finti) e con `actionlint` in `test.yml`.
 
 ## Prima installazione su una VM nuova
 

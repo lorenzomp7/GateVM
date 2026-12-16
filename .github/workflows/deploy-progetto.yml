@@ -1,0 +1,281 @@
+# Deploy di un progetto sulla VM Oracle (workflow comune di GateVM, da chiamare dalla repo del progetto con «uses:»;
+# vedi README.md, «Workflow comuni»). Il chiamante ha i trigger, i permessi (contents: read) e il gruppo di concurrency;
+# qui c'è solo il lavoro: test, file .env, chiave SSH, pacchetto sul cancello della VM e controllo finale.
+#
+# Servono il secret VM_HOST (IP della VM: secret e non variabile, così GitHub lo nasconde nei log pubblici; mai scritto
+# nella repo) e il secret VM_SSH_KEY (chiave privata SSH di deploy del progetto). La sua chiave pubblica si autorizza
+# sulla VM solo per quel progetto con deploy-gate-add-key (cancello delle chiavi, repo GateVM): il passo «Chiave SSH» la
+# stampa, con il comando da eseguire. Il workflow NON installa niente sulla VM: la chiave passa dal cancello, che
+# risponde solo «check» e «deploy» del progetto.
+#
+# Le chiavi dell'app (file deploy/.env): i secret hanno nomi diversi da progetto a progetto, e un workflow comune non può
+# leggere secret a nome. Quindi il chiamante li passa nei posti VALORE_1..VALORE_4 e dà i loro nomi, in ordine, in
+# «chiavi» (per esempio «chiavi: CHIAVE_UNO CHIAVE_DUE», con nel posto VALORE_1 il secret CHIAVE_UNO e nel VALORE_2 il
+# secret CHIAVE_DUE). Ogni nome deve essere MAIUSCOLO (lettere, cifre, _), al massimo 4, e diverso da quelli che usa il
+# workflow (RENDER_*, VM_*, PATH, CHIAVI...).
+# Il file ha il formato NOME='valore': un valore con apice o a capo ferma il workflow senza stamparlo; un valore vuoto
+# non scrive la riga. «obbligatorie» elenca le chiavi che devono esserci (e, con «lunghezza_minima», di una lunghezza
+# minima), altrimenti il workflow si ferma. «valori» sono righe NOME=valore non segrete.
+# Le condizioni di «controlli»: una riga per controllo, «percorso» (basta una risposta 2xx) oppure «percorso=corpo
+# atteso» (il corpo deve essere identico; il percorso non può contenere «=»). Il corpo del primo va nel riepilogo, mai
+# l'indirizzo, che contiene l'IP della VM.
+# Qui github.*, vars.* e il checkout sono quelli del chiamante. Costo: 0 € (repo pubblica).
+name: Deploy progetto (comune)
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: "Nome del progetto sulla VM (cartella /opt/apps/<app>, container, indirizzo)"
+        type: string
+        required: true
+      host:
+        description: "Nome sslip.io dell'indirizzo (vuoto = app)"
+        type: string
+        required: false
+        default: ""
+      api_host:
+        description: "Dominio dell'API al posto del nome sslip.io (vuoto = sslip.io)"
+        type: string
+        required: false
+        default: ""
+      vm_user:
+        description: "Utente SSH sulla VM"
+        type: string
+        required: false
+        default: "ubuntu"
+      python:
+        description: "Versione di Python da installare (vuoto = nessuna)"
+        type: string
+        required: false
+        default: ""
+      node:
+        description: "Versione di Node da installare (vuoto = nessuna)"
+        type: string
+        required: false
+        default: ""
+      test:
+        description: "Comando dei test, prima dei passi con secret (vuoto = nessun test)"
+        type: string
+        required: false
+        default: ""
+      chiavi:
+        description: "Nomi delle chiavi passate in VALORE_1..VALORE_4, in ordine, separati da spazi"
+        type: string
+        required: false
+        default: ""
+      obbligatorie:
+        description: "Nomi delle chiavi che devono esserci, separati da spazi"
+        type: string
+        required: false
+        default: ""
+      lunghezza_minima:
+        description: "Lunghezza minima delle chiavi obbligatorie"
+        type: number
+        required: false
+        default: 0
+      valori:
+        description: "Righe NOME=valore non segrete per deploy/.env"
+        type: string
+        required: false
+        default: ""
+      pacchetto:
+        description: "Percorsi da mandare alla VM, separati da spazi"
+        type: string
+        required: false
+        default: "."
+      controlli:
+        description: "Una riga per controllo finale: percorso oppure percorso=corpo atteso"
+        type: string
+        required: false
+        default: "/"
+    secrets:
+      VM_HOST:
+        description: "IP della VM (mai scritto nella repo)"
+        required: false
+      VM_SSH_KEY:
+        description: "Chiave privata SSH di deploy del progetto"
+        required: false
+      VALORE_1:
+        description: "Valore della prima chiave di «chiavi»"
+        required: false
+      VALORE_2:
+        description: "Valore della seconda chiave di «chiavi»"
+        required: false
+      VALORE_3:
+        description: "Valore della terza chiave di «chiavi»"
+        required: false
+      VALORE_4:
+        description: "Valore della quarta chiave di «chiavi»"
+        required: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Controlla gli ingressi
+        env:
+          APP: ${{ inputs.app }}
+          HOST: ${{ inputs.host }}
+          API_HOST: ${{ inputs.api_host }}
+          VM_USER: ${{ inputs.vm_user }}
+        run: |
+          # finiscono in indirizzi e in comandi ssh: niente caratteri strani (un utente che inizia con «-» sarebbe un'opzione)
+          [[ "$APP" =~ ^[a-z][a-z0-9_-]*$ ]] || { echo "::error::app non valida: lettere minuscole, cifre, - e _"; exit 1; }
+          [[ -z "$HOST" || "$HOST" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::host non valido: lettere minuscole, cifre e -"; exit 1; }
+          [[ -z "$API_HOST" || "$API_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo "::error::api_host non valido"; exit 1; }
+          [[ "$VM_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "::error::vm_user non valido"; exit 1; }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        if: inputs.python != ''
+        with:
+          python-version: ${{ inputs.python }}
+      - uses: actions/setup-node@v4
+        if: inputs.node != ''
+        with:
+          node-version: ${{ inputs.node }}
+      # i test girano prima dei passi con secret e senza nessun secret nell'ambiente
+      - name: Test
+        if: inputs.test != ''
+        env:
+          TEST_COMANDO: ${{ inputs.test }}
+        run: bash -eo pipefail -c "$TEST_COMANDO"
+      - name: File .env dell'app
+        env:
+          CHIAVI: ${{ inputs.chiavi }}
+          OBBLIGATORIE: ${{ inputs.obbligatorie }}
+          LUNGHEZZA_MINIMA: ${{ inputs.lunghezza_minima }}
+          VALORI: ${{ inputs.valori }}
+          VALORE_1: ${{ secrets.VALORE_1 }}
+          VALORE_2: ${{ secrets.VALORE_2 }}
+          VALORE_3: ${{ secrets.VALORE_3 }}
+          VALORE_4: ${{ secrets.VALORE_4 }}
+        run: |
+          nome_valido() {
+            [[ "$1" =~ ^[A-Z][A-Z0-9_]*$ ]] || return 1
+            case "$1" in
+              RENDER_*|VM_*|VALORE_*|GITHUB_*|RUNNER_*|GH_*|BASH*|LD_*|PATH|HOME|SHELL|USER|PWD|IFS|ENV|CHIAVI|OBBLIGATORIE|LUNGHEZZA_MINIMA|VALORI) return 1 ;;
+            esac
+          }
+          [[ "$LUNGHEZZA_MINIMA" =~ ^[0-9]+$ ]] || { echo "::error::lunghezza_minima deve essere un numero"; exit 1; }
+          # i nomi di «chiavi» prendono i valori dei posti VALORE_1..4, in ordine
+          declare -A posto=()
+          n=0
+          # shellcheck disable=SC2086 # l'elenco di nomi separati da spazi si divide di proposito
+          for k in $CHIAVI; do
+            n=$(( n + 1 ))
+            if [ "$n" -gt 4 ]; then echo "::error::chiavi: al massimo 4 nomi"; exit 1; fi
+            nome_valido "$k" || { echo "::error::chiavi: nome non valido «$k» (MAIUSCOLO, lettere, cifre e _, non riservato)"; exit 1; }
+            v="VALORE_$n"
+            export "$k=${!v-}"
+            posto[$k]="$v"
+          done
+          minimo=$(( LUNGHEZZA_MINIMA > 1 ? LUNGHEZZA_MINIMA : 1 ))
+          # shellcheck disable=SC2086 # come sopra
+          for k in $OBBLIGATORIE; do
+            nome_valido "$k" || { echo "::error::obbligatorie: nome non valido «$k»"; exit 1; }
+            [ -n "${posto[$k]:-}" ] || { echo "::error::La chiave obbligatoria $k non è tra quelle di «chiavi»"; exit 1; }
+            val="${!k}"
+            if [ "${#val}" -lt "$minimo" ]; then
+              echo "::error::Manca il secret di $k (${posto[$k]}) o è più corto di $minimo caratteri: è obbligatorio"
+              exit 1
+            fi
+          done
+          umask 077
+          : > deploy/.env
+          # NOME='valore', che docker compose legge alla lettera. Un apice o un a capo nel valore romperebbe la riga: il
+          # workflow si ferma senza stamparlo. Un valore vuoto non scrive la riga (la chiave resta spenta)
+          scrivi() {
+            case "$2" in
+              *"'"*|*$'\n'*|*$'\r'*)
+                echo "::error::Il valore di $1 contiene un apice o un a capo: correggilo su GitHub (non viene stampato)."
+                exit 1 ;;
+            esac
+            if [ -n "$2" ]; then printf "%s='%s'\n" "$1" "$2" >> deploy/.env; fi
+          }
+          # shellcheck disable=SC2086 # come sopra
+          for k in $CHIAVI; do scrivi "$k" "${!k}"; done
+          while IFS= read -r riga || [ -n "$riga" ]; do
+            [ -n "$riga" ] || continue
+            [[ "$riga" == *=* ]] || { echo "::error::valori: la riga «$riga» non è NOME=valore"; exit 1; }
+            nome_valido "${riga%%=*}" || { echo "::error::valori: nome non valido «${riga%%=*}»"; exit 1; }
+            scrivi "${riga%%=*}" "${riga#*=}"
+          done <<< "$VALORI"
+      - name: Chiave SSH
+        env:
+          APP: ${{ inputs.app }}
+          VM_USER: ${{ inputs.vm_user }}
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+        run: |
+          [ -n "$VM_HOST" ] || { echo "::error::Manca il secret VM_HOST (IP della VM) in Settings → Secrets and variables → Actions"; exit 1; }
+          # anche la forma con i trattini del nome sslip.io resta nascosta nei log
+          [ -z "$VM_HOST" ] || echo "::add-mask::${VM_HOST//./-}"
+          install -m 700 -d ~/.ssh
+          [ -n "$VM_SSH_KEY" ] || { echo "::error::Manca il secret VM_SSH_KEY (Settings → Secrets and variables → Actions)"; exit 1; }
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/id_vm && chmod 600 ~/.ssh/id_vm
+          # la chiave pubblica non è segreta: serve per autorizzare GitHub sulla VM
+          pub="$(ssh-keygen -y -f ~/.ssh/id_vm)" || { echo "::error::VM_SSH_KEY non è una chiave privata SSH valida"; exit 1; }
+          echo "Chiave pubblica di deploy: $pub"
+          # shellcheck disable=SC2016 # i backtick sono Markdown, non una sostituzione di comando
+          printf 'Chiave pubblica di deploy:\n\n```\n%s\n```\n' "$pub" >> "$GITHUB_STEP_SUMMARY"
+          ssh-keyscan -T 15 -H "$VM_HOST" >> ~/.ssh/known_hosts
+          # la chiave passa dal cancello della VM (repo GateVM): risponde solo «check» e «deploy» di questo progetto
+          out="$(ssh -i ~/.ssh/id_vm -o BatchMode=yes -o ConnectTimeout=20 "$VM_USER@$VM_HOST" check 2>&1)" || true
+          if [ "$out" != "cancello: $APP" ]; then
+            echo "::error::La chiave di deploy non è autorizzata per $APP sulla VM (risposta: $out). Dal PC: Get-Content \"\$HOME\\.ssh\\${APP}_deploy.pub\" | ssh -i \"\$HOME\\.ssh\\oracle-vm.key\" ubuntu@<IP della VM> \"sudo deploy-gate-add-key $APP\""
+            exit 1
+          fi
+      - name: Copia sulla VM e avvia
+        env:
+          VM_USER: ${{ inputs.vm_user }}
+          VM_HOST: ${{ secrets.VM_HOST }}
+          PACCHETTO: ${{ inputs.pacchetto }}
+        run: |
+          [ -z "$VM_HOST" ] || echo "::add-mask::${VM_HOST//./-}"
+          IFS=$' \t\n' read -r -a percorsi <<< "${PACCHETTO//$'\n'/ }"
+          [ "${#percorsi[@]}" -gt 0 ] || { echo "::error::pacchetto vuoto"; exit 1; }
+          for p in "${percorsi[@]}"; do
+            case "$p" in /*|..|../*|*/..|*/../*) echo "::error::pacchetto: percorso non ammesso «$p»"; exit 1 ;; esac
+          done
+          # pacchetto su stdin al cancello della VM: estrae, controlla deploy/compose.yml, avvia, aggiorna Caddy
+          tar -czf "$RUNNER_TEMP/pacchetto.tgz" --exclude=./.git --exclude=node_modules --exclude=__pycache__ -- "${percorsi[@]}"
+          ssh -i "$HOME/.ssh/id_vm" -o BatchMode=yes -o ServerAliveInterval=30 "$VM_USER@$VM_HOST" deploy < "$RUNNER_TEMP/pacchetto.tgz"
+      - name: Controllo
+        env:
+          APP: ${{ inputs.app }}
+          HOST: ${{ inputs.host }}
+          API_HOST: ${{ inputs.api_host }}
+          CONTROLLI: ${{ inputs.controlli }}
+          VM_HOST: ${{ secrets.VM_HOST }}
+        run: |
+          [ -z "$VM_HOST" ] || echo "::add-mask::${VM_HOST//./-}"
+          [ -n "$API_HOST" ] || API_HOST="${HOST:-$APP}.${VM_HOST//./-}.sslip.io"
+          for _ in $(seq 1 20); do
+            ok=1
+            primo=""
+            while IFS= read -r riga || [ -n "$riga" ]; do
+              [ -n "$riga" ] || continue
+              percorso="${riga%%=*}"
+              if body="$(curl -fsS --max-time 20 "https://$API_HOST$percorso")"; then
+                [ -n "$primo" ] || primo="$body"
+                if [[ "$riga" == *=* ]] && [ "$body" != "${riga#*=}" ]; then ok=0; break; fi
+              else
+                ok=0
+                break
+              fi
+            done <<< "$CONTROLLI"
+            if [ "$ok" = 1 ]; then
+              echo "$primo"
+              # il riepilogo non scrive l'indirizzo: contiene l'IP della VM
+              # shellcheck disable=SC2016 # i backtick sono Markdown, non una sostituzione di comando
+              printf 'App sulla VM: risponde.\n\n```\n%s\n```\n' "$primo" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 6
+          done
+          echo "::error::L'app $APP non risponde come previsto sull'indirizzo della VM (controlli: $(tr '\n' ' ' <<< "$CONTROLLI"))"
+          exit 1

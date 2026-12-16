@@ -625,3 +625,460 @@ test('progetti: il messaggio con domini diversi già installati lo dice', () => 
   fs.writeFileSync(path.join(dst, 'freeway.conf'), 'HOST=freeway.due.sslip.io\n');
   assert.match(progetti(path.join(VM, 'progetti'), dst).stderr, /domini diversi/);
 });
+
+// Workflow comuni (.github/workflows/: deploy-progetto, sentinella, guardia-sentinella, chiavi-render, staffetta-render).
+// Letti come testo, senza librerie; i passi con logica si eseguono con bash vero, con curl, gh e sleep finti nel PATH
+// (niente rete, niente VM). I campioni di valori si costruiscono a pezzi.
+const COMUNI = ['deploy-progetto.yml', 'sentinella.yml', 'guardia-sentinella.yml', 'chiavi-render.yml', 'staffetta-render.yml'];
+const wfTesto = (nome) => leggi(path.join(VM, '.github', 'workflows', nome));
+const senzaCommenti = (t) => t.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+const POSTI = ['VALORE_1', 'VALORE_2', 'VALORE_3', 'VALORE_4'];
+const SECRET_ATTESI = {
+  'deploy-progetto.yml': ['VM_HOST', 'VM_SSH_KEY', ...POSTI],
+  'sentinella.yml': ['VM_HOST'],
+  'guardia-sentinella.yml': [],
+  'chiavi-render.yml': ['RENDER_API_KEY', ...POSTI],
+  'staffetta-render.yml': ['RENDER_API_KEY', 'VM_HOST'],
+};
+
+// sezione «on:» (le righe fino alla prossima chiave di primo livello)
+function sezioneOn(nome) {
+  const m = wfTesto(nome).match(/^on:\n((?:[ \t].*\n|\n)*)/m);
+  assert.ok(m, `${nome}: manca on:`);
+  return m[1];
+}
+
+// i passi con un blocco run: {name, run} (run senza l'indentazione del blocco)
+function passi(nome) {
+  const righe = wfTesto(nome).split('\n');
+  const out = [];
+  let corrente = '';
+  for (let i = 0; i < righe.length; i++) {
+    let m = righe[i].match(/^\s*- name: (.*)$/);
+    if (m) { corrente = m[1].replace(/^["']|["']$/g, ''); continue; }
+    if (/^\s*- uses:/.test(righe[i])) corrente = '';
+    m = righe[i].match(/^(\s*)run: ([|>][-+]?)\s*$/);
+    if (m) {
+      const corpo = [];
+      let j = i + 1;
+      while (j < righe.length && (righe[j].trim() === '' || righe[j].search(/\S/) > m[1].length)) corpo.push(righe[j++]);
+      const base = Math.min(...corpo.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+      out.push({ name: corrente, run: corpo.map((l) => l.slice(base)).join('\n') });
+      i = j - 1;
+      continue;
+    }
+    m = righe[i].match(/^(\s*)run: (\S.*)$/);
+    if (m) out.push({ name: corrente, run: m[2] });
+  }
+  return out;
+}
+const passo = (nome, titolo) => {
+  const p = passi(nome).find((x) => x.name === titolo);
+  assert.ok(p, `${nome}: manca il passo «${titolo}»`);
+  return p.run;
+};
+
+// una variabile d'ambiente del job scritta come blocco «NOME: |»
+function envBlocco(nome, variabile) {
+  const righe = wfTesto(nome).split('\n');
+  const i = righe.findIndex((l) => l.trim() === `${variabile}: |`);
+  assert.ok(i >= 0, `${nome}: manca ${variabile}`);
+  const ind = righe[i].search(/\S/);
+  const corpo = [];
+  for (let j = i + 1; j < righe.length && (righe[j].trim() === '' || righe[j].search(/\S/) > ind); j++) corpo.push(righe[j]);
+  const base = Math.min(...corpo.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+  return corpo.map((l) => l.slice(base)).join('\n');
+}
+
+test('workflow comuni: ognuno risponde solo a workflow_call', () => {
+  for (const f of COMUNI) {
+    const chiavi = [...sezioneOn(f).matchAll(/^  ([A-Za-z_]+):/gm)].map((m) => m[1]);
+    assert.deepStrictEqual(chiavi, ['workflow_call'], f);
+  }
+});
+
+test('workflow comuni: secret dichiarati esattamente, mai «secrets: inherit», nessun secret fuori elenco', () => {
+  for (const f of COMUNI) {
+    const on = sezioneOn(f);
+    const blocco = on.match(/^ {4}secrets:\n((?: {6,}.*\n|\n)*)/m);
+    const dichiarati = blocco ? [...blocco[1].matchAll(/^ {6}([A-Z][A-Z0-9_]*):/gm)].map((m) => m[1]) : [];
+    assert.deepStrictEqual(dichiarati.sort(), [...SECRET_ATTESI[f]].sort(), f);
+    const t = senzaCommenti(wfTesto(f));
+    assert.doesNotMatch(t, /secrets:\s*inherit/, `${f}: secrets: inherit`);
+    for (const m of t.matchAll(/secrets\.([A-Za-z0-9_]+)/g)) {
+      assert.ok(SECRET_ATTESI[f].includes(m[1]), `${f}: secrets.${m[1]} non è dichiarato`);
+    }
+    for (const s of dichiarati) assert.match(on, new RegExp(`${s}:\\n(?: {8}.*\\n)*? {8}required: false`), `${f}: ${s} required: false`);
+  }
+});
+
+test('workflow comuni: nessun ${{ }} dentro i blocchi run: (ingressi e secret passano da env:)', () => {
+  for (const f of COMUNI) {
+    const p = passi(f);
+    assert.ok(p.length > 0, f);
+    for (const { name, run } of p) assert.doesNotMatch(run, /\$\{\{/, `${f}: «${name}»`);
+  }
+});
+
+test('workflow comuni: permissions e timeout-minutes su ogni job; la sentinella sta nei 360 minuti di GitHub', () => {
+  for (const f of COMUNI) {
+    const jobs = wfTesto(f).split(/^jobs:\n/m)[1].split(/^ {2}(?=[A-Za-z_][\w-]*:\s*$)/m).filter(Boolean);
+    assert.ok(jobs.length >= 1, f);
+    for (const j of jobs) {
+      assert.match(j, /^ {4}permissions:/m, `${f}: permissions`);
+      assert.match(j, /^ {4}timeout-minutes: [0-9]+$/m, `${f}: timeout-minutes`);
+    }
+  }
+  const s = wfTesto('sentinella.yml');
+  const timeout = Number(s.match(/^ {4}timeout-minutes: ([0-9]+)$/m)[1]);
+  const durata = Number(s.match(/DURATA: \$\{\{ inputs\.durata \|\| '([0-9]+)' \}\}/)[1]);
+  assert.ok(durata / 60 + 10 < timeout && timeout <= 360, `${durata} s, timeout ${timeout}`);
+  assert.match(passo('sentinella.yml', 'Controlla il secret VM_HOST'), /DURATA \/ 60 \+ 10 \)\) -lt 355/);
+});
+
+test('workflow comuni: maschera dell\'IP con i trattini; il riepilogo non scrive indirizzi', () => {
+  for (const f of COMUNI) {
+    const t = wfTesto(f);
+    if (/secrets\.VM_HOST/.test(senzaCommenti(t))) {
+      assert.ok(t.includes('::add-mask::${VM_HOST//./-}'), `${f}: manca add-mask`);
+      assert.ok(t.includes('[ -z "$VM_HOST" ] || echo "::add-mask::${VM_HOST//./-}"'), `${f}: add-mask solo con VM_HOST`);
+    }
+    for (const riga of t.split('\n')) {
+      if (riga.includes('GITHUB_STEP_SUMMARY')) assert.doesNotMatch(riga, /API_HOST|sslip|VM_HOST/, `${f}: ${riga.trim()}`);
+    }
+  }
+});
+
+test('workflow comuni: il deploy parla al cancello solo con check e deploy e non installa niente sulla VM', () => {
+  const t = wfTesto('deploy-progetto.yml');
+  const righe = senzaCommenti(t).split('\n').filter((l) => /\bssh\b/.test(l) && l.includes('"$VM_USER@$VM_HOST"'));
+  assert.ok(righe.length >= 2, 'ssh al cancello');
+  for (const r of righe) assert.match(r, /"\$VM_USER@\$VM_HOST" (check|deploy)\b/, r.trim());
+  assert.doesNotMatch(t, /installa\.sh|bootstrap\.sh/);
+  for (const r of senzaCommenti(t).split('\n')) {
+    if (/\bsudo\b/.test(r)) assert.match(r.trim(), /^echo /, `sudo fuori da un messaggio: ${r.trim()}`);
+  }
+  assert.doesNotMatch(senzaCommenti(t), /\bscp\b|\brsync\b/);
+});
+
+test('workflow comuni: nessun nome di progetto, ID di servizio Render o indirizzo onrender.com', () => {
+  for (const f of COMUNI) {
+    const t = wfTesto(f);
+    assert.doesNotMatch(t, /boatradar|freeway|drivenow|quant/i, f);
+    assert.doesNotMatch(t, /srv-[a-z0-9]{10,}/, f);
+    assert.doesNotMatch(t, /onrender\.com/, f);
+  }
+});
+
+test('workflow comuni: la sentinella rimette in coda se stessa e lancia la guardia alla fine; la guardia toglie le bloccate', () => {
+  const s = wfTesto('sentinella.yml');
+  assert.ok(s.includes('gh workflow run "$FILE_SENTINELLA"'));
+  const passiS = passi('sentinella.yml');
+  const ultimo = passiS[passiS.length - 1];
+  assert.strictEqual(ultimo.name, 'Controlla la coda alla fine');
+  assert.match(ultimo.run, /gh workflow run "\$FILE_GUARDIA" --ref "\$GITHUB_REF_NAME" -f dopo="\$GITHUB_RUN_ID"/);
+  assert.match(ultimo.run, /accoda[\s\S]*gh workflow run "\$FILE_GUARDIA"/);
+  const g = wfTesto('guardia-sentinella.yml');
+  assert.match(g, /togli_bloccate\(\)/);
+  assert.match(g, /togli_bloccate "\$bloccate"/);
+  assert.match(g, /force-cancel/);
+  assert.ok(g.includes('gh workflow run "$FILE_SENTINELLA" --ref "$RAMO"'));
+});
+
+test('test.yml: actionlint con versione e impronta controllata (sha256sum -c)', () => {
+  const t = wfTesto('test.yml');
+  assert.match(t, /ACTIONLINT_VERSIONE: "?[0-9]+\.[0-9]+\.[0-9]+"?/);
+  assert.match(t, /ACTIONLINT_SHA256: /);
+  assert.match(t, /sha256sum -c/);
+  assert.match(t, /actionlint_\$\{ACTIONLINT_VERSIONE\}_linux_amd64\.tar\.gz/);
+  assert.match(t, /tar -xzf "\$RUNNER_TEMP\/actionlint\.tar\.gz" -C "\$RUNNER_TEMP"/);
+  assert.match(t, /actionlint" \.github\/workflows\/\*\.yml/);
+  assert.ok(t.indexOf('name: Test') < t.indexOf('name: actionlint'), 'actionlint dopo «Test»');
+  assert.match(t, /python3 -m py_compile cancello\.py scripts\/controlla_segreti\.py/);
+});
+
+test('README: i workflow comuni sono descritti con SHA e tag', () => {
+  const r = leggi(path.join(VM, 'README.md'));
+  assert.match(r, /Workflow comuni/);
+  for (const f of COMUNI) assert.ok(r.includes(f), `README: ${f}`);
+  assert.match(r, /@<SHA/);
+  assert.match(r, /v1/);
+});
+
+// Comportamento: i blocchi run: veri con bash, curl, gh e sleep finti.
+const haBash = spawnSync('bash', ['--version']).status === 0 && spawnSync('jq', ['--version']).status === 0;
+const FINTI_SH = {
+  // curl: registra il metodo e l'indirizzo, risponde dalla tabella FAKE_RISPOSTE (righe «percorso<TAB>corpo»; senza corpo
+  // = errore) e, per l'API di Render, come un servizio chiamato FAKE_NOME_SERVIZIO
+  curl: `#!/usr/bin/env bash
+out=""; metodo=GET; url=""; dati=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    -X) metodo="$2"; shift ;;
+    --data-binary) dati="$2"; shift ;;
+    -w|-H|--max-time|--retry|--data|-K) shift ;;
+    http*) url="$1" ;;
+  esac
+  shift
+done
+echo "$metodo $url" >> "$FAKE_LOG"
+if [ "$dati" = "@-" ]; then cat >> "$FAKE_LOG_CORPI"; echo >> "$FAKE_LOG_CORPI"; fi
+case "$url" in
+  https://api.render.com/*)
+    corpo='{}'; codice=200
+    case "$metodo $url" in
+      "GET "*/env-vars/*) if [ -n "\${FAKE_VALORE:-}" ]; then corpo="{\\"value\\": \\"$FAKE_VALORE\\"}"; else codice=404; fi ;;
+      "GET "*) corpo="{\\"name\\": \\"$FAKE_NOME_SERVIZIO\\"}" ;;
+      "POST "*) codice=201 ;;
+    esac
+    [ -z "$out" ] || printf '%s' "$corpo" > "$out"
+    printf '%s' "$codice"
+    exit 0 ;;
+esac
+if [ -z "$url" ]; then printf '200'; exit 0; fi
+percorso="/\${url#https://*/}"
+while IFS=$'\\t' read -r p b; do
+  if [ "$p" = "$percorso" ] && [ -n "$b" ]; then
+    if [ -n "$out" ]; then printf '%s' "$b" > "$out"; else printf '%s' "$b"; fi
+    exit 0
+  fi
+done <<< "\${FAKE_RISPOSTE:-}"
+exit 22
+`,
+  gh: `#!/usr/bin/env bash
+echo "gh $*" >> "$FAKE_LOG"
+case "$*" in
+  "repo view"*) echo false ;;
+  "run list"*) echo 1 ;;
+esac
+exit 0
+`,
+  sleep: '#!/usr/bin/env bash\nexit 0\n',
+};
+
+function prova(script, env = {}) {
+  const d = tmp();
+  const bin = path.join(d, 'bin');
+  fs.mkdirSync(bin);
+  for (const [n, c] of Object.entries(FINTI_SH)) fs.writeFileSync(path.join(bin, n), c, { mode: 0o755 });
+  const lavoro = path.join(d, 'lavoro');
+  fs.mkdirSync(path.join(lavoro, 'deploy'), { recursive: true });
+  const f = path.join(d, 'passo.sh');
+  fs.writeFileSync(f, script);
+  const log = path.join(d, 'log.txt');
+  const corpi = path.join(d, 'corpi.txt');
+  const riepilogo = path.join(d, 'riepilogo.md');
+  for (const x of [log, corpi, riepilogo]) fs.writeFileSync(x, '');
+  const r = spawnSync('bash', ['-e', f], {
+    cwd: lavoro, encoding: 'utf8',
+    env: { PATH: `${bin}:${process.env.PATH}`, HOME: d, RUNNER_TEMP: d, GITHUB_STEP_SUMMARY: riepilogo, GITHUB_ENV: path.join(d, 'env'),
+      FAKE_LOG: log, FAKE_LOG_CORPI: corpi, ...env },
+  });
+  return { r, tutto: `${r.stdout}${r.stderr}`, log: leggi(log), corpi: leggi(corpi), riepilogo: leggi(riepilogo),
+    env: () => leggi(path.join(lavoro, 'deploy', '.env')) };
+}
+const pezzi = (...p) => p.join('');
+const T1 = pezzi('Ab3', 'dE5', 'gH7', 'jK9', 'mN2', 'pQ4', 'sT6');   // 21 caratteri
+const T2 = pezzi('Zy8', 'xW6', 'vU4');                                 // 9 caratteri
+
+test('deploy-progetto: .env con valori fra apici, obbligatorie e lunghezza minima', { skip: !haBash }, () => {
+  const run = passo('deploy-progetto.yml', "File .env dell'app");
+  const base = { CHIAVI: 'CHIAVE_A CHIAVE_B', OBBLIGATORIE: 'CHIAVE_A', LUNGHEZZA_MINIMA: '16', VALORI: '', VALORE_1: T1, VALORE_2: '' };
+  const ok = prova(run, base);
+  assert.strictEqual(ok.r.status, 0, ok.tutto);
+  assert.strictEqual(ok.env(), `CHIAVE_A='${T1}'\n`, 'la facoltativa vuota non scrive niente');
+  assert.doesNotMatch(ok.tutto, new RegExp(T1));
+  assert.strictEqual(prova(run, { ...base, VALORE_1: '' }).r.status, 1, 'obbligatoria mancante');
+  const corta = prova(run, { ...base, VALORE_1: T2 });
+  assert.strictEqual(corta.r.status, 1, 'obbligatoria troppo corta');
+  assert.doesNotMatch(corta.tutto, new RegExp(T2));
+  assert.strictEqual(prova(run, { ...base, LUNGHEZZA_MINIMA: '0', VALORE_1: 'x' }).r.status, 0, 'senza minimo basta un carattere');
+  const due = prova(run, { ...base, VALORE_2: pezzi('Qq1', 'Ww2') });
+  assert.strictEqual(due.env(), `CHIAVE_A='${T1}'\nCHIAVE_B='${pezzi('Qq1', 'Ww2')}'\n`);
+});
+
+test('deploy-progetto: un apice o un a capo nel valore ferma il workflow senza stamparlo', { skip: !haBash }, () => {
+  const run = passo('deploy-progetto.yml', "File .env dell'app");
+  for (const valore of [pezzi(T2, "'", T2), `${T2}\n${T2}`, `${T2}\r${T2}`]) {
+    const r = prova(run, { CHIAVI: 'CHIAVE_A', OBBLIGATORIE: '', LUNGHEZZA_MINIMA: '0', VALORI: '', VALORE_1: valore });
+    assert.strictEqual(r.r.status, 1, JSON.stringify(valore));
+    assert.match(r.tutto, /apice o un a capo/);
+    assert.doesNotMatch(r.tutto, new RegExp(T2), 'il valore non si stampa');
+  }
+  const v = prova(run, { CHIAVI: '', OBBLIGATORIE: '', LUNGHEZZA_MINIMA: '0', VALORI: `NON_SEGRETO=${T2}'${T2}` });
+  assert.strictEqual(v.r.status, 1, 'anche «valori»');
+});
+
+test('deploy-progetto: nomi di chiavi non validi, riservati o più di 4 fermano il workflow', { skip: !haBash }, () => {
+  const run = passo('deploy-progetto.yml', "File .env dell'app");
+  const base = { OBBLIGATORIE: '', LUNGHEZZA_MINIMA: '0', VALORI: '', VALORE_1: T1, VALORE_2: T1, VALORE_3: T1, VALORE_4: T1 };
+  for (const chiavi of ['minuscolo', '1INIZIA', 'CON-TRATTINO', 'A B C D E', 'PATH', 'VM_HOST', 'RENDER_API_KEY', 'CHIAVI', 'VALORE_1', 'A;ls']) {
+    const r = prova(run, { ...base, CHIAVI: chiavi });
+    assert.strictEqual(r.r.status, 1, chiavi);
+  }
+  assert.strictEqual(prova(run, { ...base, CHIAVI: 'A B C D' }).r.status, 0, 'quattro vanno bene');
+  assert.strictEqual(prova(run, { ...base, CHIAVI: 'A', OBBLIGATORIE: 'ALTRA' }).r.status, 1, 'obbligatoria non in chiavi');
+  assert.strictEqual(prova(run, { ...base, CHIAVI: 'A', OBBLIGATORIE: 'x y' }).r.status, 1, 'obbligatoria non valida');
+  assert.strictEqual(prova(run, { ...base, CHIAVI: '', LUNGHEZZA_MINIMA: 'sedici' }).r.status, 1, 'lunghezza non numerica');
+});
+
+test('deploy-progetto: «valori» si scrivono, anche quelli con = dentro, e le righe storte fermano il workflow', { skip: !haBash }, () => {
+  const run = passo('deploy-progetto.yml', "File .env dell'app");
+  const base = { CHIAVI: '', OBBLIGATORIE: '', LUNGHEZZA_MINIMA: '0' };
+  const r = prova(run, { ...base, VALORI: 'PRIMO=uno\n\nSECONDO=a=b c\nVUOTO=\n' });
+  assert.strictEqual(r.r.status, 0, r.tutto);
+  assert.strictEqual(r.env(), "PRIMO='uno'\nSECONDO='a=b c'\n");
+  assert.strictEqual(prova(run, { ...base, VALORI: 'senza uguale' }).r.status, 1);
+  assert.strictEqual(prova(run, { ...base, VALORI: 'minuscolo=1' }).r.status, 1);
+});
+
+test('deploy-progetto: gli ingressi strani si rifiutano', { skip: !haBash }, () => {
+  const run = passo('deploy-progetto.yml', 'Controlla gli ingressi');
+  const ok = { APP: 'esempio', HOST: '', API_HOST: '', VM_USER: 'ubuntu' };
+  assert.strictEqual(prova(run, ok).r.status, 0);
+  assert.strictEqual(prova(run, { ...ok, HOST: 'altro', API_HOST: 'api.esempio.test' }).r.status, 0);
+  for (const guasto of [{ APP: 'Esempio' }, { APP: 'a b' }, { VM_USER: '-oProxyCommand=x' }, { HOST: 'A.B' }, { API_HOST: 'a b' }]) {
+    assert.strictEqual(prova(run, { ...ok, ...guasto }).r.status, 1, JSON.stringify(guasto));
+  }
+});
+
+test('deploy-progetto: i controlli confrontano esattamente «percorso=corpo» e il riepilogo non scrive l\'indirizzo', { skip: !haBash }, () => {
+  const run = passo('deploy-progetto.yml', 'Controllo');
+  const base = { APP: 'esempio', HOST: '', API_HOST: 'api.esempio.test', VM_HOST: '',
+    CONTROLLI: '/stato\n/\n/admin={"locked": true}\n' };
+  const giusto = '/stato\t{"n": 1}\n/\tpagina\n/admin\t{"locked": true}';
+  const ok = prova(run, { ...base, FAKE_RISPOSTE: giusto });
+  assert.strictEqual(ok.r.status, 0, ok.tutto);
+  assert.match(ok.riepilogo, /\{"n": 1\}/, 'il corpo del primo controllo');
+  assert.doesNotMatch(ok.riepilogo, /esempio\.test|sslip/);
+  for (const sbagliato of ['/admin\t{"locked":true}', '/admin\t{"locked": true} ', '/admin\t{"locked": false}']) {
+    const r = prova(run, { ...base, FAKE_RISPOSTE: `/stato\tx\n/\tx\n${sbagliato}` });
+    assert.strictEqual(r.r.status, 1, sbagliato);
+  }
+  assert.strictEqual(prova(run, { ...base, FAKE_RISPOSTE: '/stato\tx\n/admin\t{"locked": true}' }).r.status, 1, 'manca «/»');
+  const vm = prova(run, { ...base, API_HOST: '', HOST: 'altro', VM_HOST: '10.0.0.7', CONTROLLI: '/stato', FAKE_RISPOSTE: '/stato\tok' });
+  assert.strictEqual(vm.r.status, 0, vm.tutto);
+  assert.match(vm.log, /https:\/\/altro\.10-0-0-7\.sslip\.io\/stato/, 'host sslip.io dal secret');
+  assert.doesNotMatch(vm.riepilogo, /10-0-0-7|10\.0\.0\.7/);
+});
+
+test('chiavi-render: ogni nome prende il suo posto VALORE_i e arriva al PUT col valore giusto', { skip: !haBash }, () => {
+  const run = passo('chiavi-render.yml', 'Copia le chiavi su Render');
+  const base = { RENDER_API: 'https://api.render.com/v1', RENDER_SERVICE_ID: 'srv-prova', RENDER_SERVICE_NAME: 'Servizio',
+    FAKE_NOME_SERVIZIO: 'Servizio', EVENTO: 'workflow_dispatch', RENDER_API_KEY: pezzi('rk', '-', T1),
+    CHIAVI: 'NOME_A NOME_B', OBBLIGATORIE: 'NOME_A', VALORE_1: T1, VALORE_2: T2 };
+  const r = prova(run, base);
+  assert.strictEqual(r.r.status, 0, r.tutto);
+  assert.match(r.log, /PUT https:\/\/api\.render\.com\/v1\/services\/srv-prova\/env-vars\/NOME_A/);
+  assert.match(r.log, /PUT https:\/\/api\.render\.com\/v1\/services\/srv-prova\/env-vars\/NOME_B/);
+  const corpi = r.corpi.split(/\n(?=\{)/).map((c) => JSON.parse(c)).filter((c) => 'value' in c).map((c) => c.value);
+  assert.deepStrictEqual(corpi, [T1, T2], 'NOME_A = VALORE_1, NOME_B = VALORE_2');
+  assert.match(r.log, /POST .*\/deploys/);
+  assert.doesNotMatch(r.tutto, new RegExp(`${T1}|${T2}|${base.RENDER_API_KEY}`), 'niente valori nei log');
+  const uguale = prova(run, { ...base, FAKE_VALORE: T1, CHIAVI: 'NOME_A', VALORE_2: '' });
+  assert.strictEqual(uguale.r.status, 0, uguale.tutto);
+  assert.doesNotMatch(uguale.log, /PUT|POST/, 'già uguale: niente scrittura né deploy');
+  const vuoto = prova(run, { ...base, VALORE_2: '' });
+  assert.strictEqual(vuoto.r.status, 0, 'facoltativa vuota: avviso');
+  assert.doesNotMatch(vuoto.log, /env-vars\/NOME_B/);
+});
+
+test('chiavi-render: servizio sbagliato, chiavi mancanti o nomi non validi non scrivono niente', { skip: !haBash }, () => {
+  const run = passo('chiavi-render.yml', 'Copia le chiavi su Render');
+  const base = { RENDER_API: 'https://api.render.com/v1', RENDER_SERVICE_ID: 'srv-prova', RENDER_SERVICE_NAME: 'Servizio',
+    FAKE_NOME_SERVIZIO: 'Servizio', EVENTO: 'workflow_dispatch', RENDER_API_KEY: 'k', CHIAVI: 'NOME_A', OBBLIGATORIE: 'NOME_A', VALORE_1: T1 };
+  const altro = prova(run, { ...base, FAKE_NOME_SERVIZIO: 'Altro' });
+  assert.strictEqual(altro.r.status, 1, 'il servizio ha un altro nome');
+  assert.doesNotMatch(altro.log, /PUT|POST/);
+  assert.strictEqual(prova(run, { ...base, VALORE_1: '' }).r.status, 1, 'obbligatoria mancante');
+  assert.strictEqual(prova(run, { ...base, RENDER_API_KEY: '' }).r.status, 1, 'a mano senza chiave API');
+  assert.strictEqual(prova(run, { ...base, RENDER_API_KEY: '', EVENTO: 'push' }).r.status, 0, 'al push solo un avviso');
+  assert.strictEqual(prova(run, { ...base, RENDER_SERVICE_ID: '' }).r.status, 0, 'servizio non ancora creato');
+  assert.strictEqual(prova(run, { ...base, CHIAVI: '' }).r.status, 0, 'nessuna chiave');
+  for (const chiavi of ['minuscolo', 'PATH', 'RENDER_API_KEY', 'A B C D E']) {
+    assert.strictEqual(prova(run, { ...base, CHIAVI: chiavi, OBBLIGATORIE: '' }).r.status, 1, chiavi);
+  }
+});
+
+test('staffetta-render: scrive la variabile con l\'indirizzo giusto, solo se è cambiata', { skip: !haBash }, () => {
+  const run = passo('staffetta-render.yml', 'Scrivi la variabile su Render');
+  const base = { RENDER_API: 'https://api.render.com/v1', RENDER_SERVICE_ID: 'srv-prova', RENDER_SERVICE_NAME: 'Servizio',
+    FAKE_NOME_SERVIZIO: 'Servizio', VARIABILE: 'URL_VM', HOST: 'altro', PERCORSO: '/salute', API_HOST: '', EVENTO: 'workflow_dispatch',
+    RENDER_API_KEY: 'k', VM_HOST: '10.0.0.7' };
+  const r = prova(run, base);
+  assert.strictEqual(r.r.status, 0, r.tutto);
+  assert.match(r.log, /PUT .*\/env-vars\/URL_VM/);
+  assert.match(r.corpi, /"value": "https:\/\/altro\.10-0-0-7\.sslip\.io\/salute"/);
+  assert.match(r.log, /POST .*\/deploys/);
+  assert.match(r.tutto, /::add-mask::10-0-0-7/);
+  const uguale = prova(run, { ...base, FAKE_VALORE: 'https://altro.10-0-0-7.sslip.io/salute' });
+  assert.strictEqual(uguale.r.status, 0, uguale.tutto);
+  assert.doesNotMatch(uguale.log, /PUT|POST/, 'già uguale: nessun deploy');
+  const dominio = prova(run, { ...base, API_HOST: 'api.esempio.test', VM_HOST: '' });
+  assert.strictEqual(dominio.r.status, 0, dominio.tutto);
+  assert.match(dominio.corpi, /"value": "https:\/\/api\.esempio\.test\/salute"/);
+  assert.strictEqual(prova(run, { ...base, FAKE_NOME_SERVIZIO: 'Altro' }).r.status, 1, 'il servizio ha un altro nome');
+  assert.strictEqual(prova(run, { ...base, VM_HOST: '' }).r.status, 1, 'a mano senza VM_HOST');
+  assert.strictEqual(prova(run, { ...base, VM_HOST: '', EVENTO: 'push' }).r.status, 0, 'al push solo un avviso');
+  assert.strictEqual(prova(run, { ...base, PERCORSO: '/a b' }).r.status, 1, 'percorso non valido');
+});
+
+test('sentinella: l\'indirizzo di Render è host senza https:// né «/» finale più il percorso; con la VM su non lo sveglia', { skip: !haBash }, () => {
+  const run = passo('sentinella.yml', 'Controlli fino alla prossima esecuzione');
+  const base = { ACCODA: envBlocco('sentinella.yml', 'ACCODA'), FILE_SENTINELLA: 'sentinella.yml', VM_APPS: 'app/stato\n',
+    VM_HOST: '10.0.0.7', API_HOST: '', CONTROLLO_JQ: '', RENDER_PERCORSO: '/salute', RIEPILOGO_JQ: '{server: $u, stato: "risponde"}',
+    TITLE: 'Titolo', TESTO_ISSUE: 'Testo', INTERVALLO: '1', DURATA: '0', GH_REPO: 'x/y', OWNER: 'x', GITHUB_REF_NAME: 'main' };
+  for (const host of ['render.esempio.test', 'HTTPS://render.esempio.test///', 'https://render.esempio.test/']) {
+    const giu = prova(run, { ...base, RENDER_HOST: host });
+    assert.strictEqual(giu.r.status, 0, giu.tutto);
+    assert.match(giu.log, /GET https:\/\/app\.10-0-0-7\.sslip\.io\/stato/);
+    assert.match(giu.log, /GET https:\/\/render\.esempio\.test\/salute$/m, host);
+    assert.match(giu.riepilogo, /"stato":"non risponde"/);
+    assert.doesNotMatch(giu.riepilogo, /10-0-0-7|10\.0\.0\.7|sslip/, 'il riepilogo non scrive l\'indirizzo');
+  }
+  const su = prova(run, { ...base, RENDER_HOST: 'render.esempio.test', FAKE_RISPOSTE: '/stato\t{"cars": 3}' });
+  assert.strictEqual(su.r.status, 0, su.tutto);
+  assert.doesNotMatch(su.log, /render\.esempio\.test/, 'VM su: Render non si sveglia');
+  assert.match(su.riepilogo, /"stato":"risponde"/);
+  const jq = prova(run, { ...base, RENDER_HOST: '', RIEPILOGO_JQ: '{server: $u, auto: .cars}', FAKE_RISPOSTE: '/stato\t{"cars": 3}' });
+  assert.match(jq.riepilogo, /"auto":3/, 'riepilogo_jq');
+  const senza = prova(run, { ...base, RENDER_HOST: '' });
+  assert.doesNotMatch(senza.log, /render/, 'senza render_host nessuna chiamata a Render');
+});
+
+test('sentinella: api_host sostituisce il nome sslip.io e controllo_jq decide quando la VM è su', { skip: !haBash }, () => {
+  const run = passo('sentinella.yml', 'Controlli fino alla prossima esecuzione');
+  const base = { ACCODA: envBlocco('sentinella.yml', 'ACCODA'), FILE_SENTINELLA: 'sentinella.yml', VM_APPS: 'app/stato\n',
+    VM_HOST: '', API_HOST: 'api.esempio.test', CONTROLLO_JQ: '.ok == true', RENDER_HOST: 'render.esempio.test', RENDER_PERCORSO: '/',
+    RIEPILOGO_JQ: '{server: $u, ok: .ok}', TITLE: 'Titolo', TESTO_ISSUE: 'Testo', INTERVALLO: '1', DURATA: '0', GH_REPO: 'x/y',
+    OWNER: 'x', GITHUB_REF_NAME: 'main' };
+  const su = prova(run, { ...base, FAKE_RISPOSTE: '/stato\t{"ok": true}' });
+  assert.strictEqual(su.r.status, 0, su.tutto);
+  assert.match(su.log, /GET https:\/\/api\.esempio\.test\/stato/);
+  assert.doesNotMatch(su.log, /render\.esempio\.test/);
+  const giu = prova(run, { ...base, FAKE_RISPOSTE: '/stato\t{"ok": false}' });
+  assert.match(giu.log, /GET https:\/\/render\.esempio\.test\/$/m, 'risposta 200 senza ok: la VM conta come giù');
+});
+
+test('sentinella: senza VM_HOST né api_host si ferma; la durata deve stare nel timeout; l\'ultimo passo lancia la guardia', { skip: !haBash }, () => {
+  const ctl = passo('sentinella.yml', 'Controlla il secret VM_HOST');
+  const ok = { VM_HOST: '10.0.0.7', API_HOST: '', INTERVALLO: '180', DURATA: '20400' };
+  assert.strictEqual(prova(ctl, ok).r.status, 0);
+  assert.strictEqual(prova(ctl, { ...ok, VM_HOST: '', API_HOST: 'api.esempio.test' }).r.status, 0);
+  assert.strictEqual(prova(ctl, { ...ok, VM_HOST: '' }).r.status, 1, 'senza né VM_HOST né api_host');
+  assert.strictEqual(prova(ctl, { ...ok, DURATA: '21000' }).r.status, 1, 'troppo lunga per il timeout');
+  assert.strictEqual(prova(ctl, { ...ok, DURATA: '1; ls' }).r.status, 1, 'non numerica');
+  const fine = prova(passo('sentinella.yml', 'Controlla la coda alla fine'), { ACCODA: envBlocco('sentinella.yml', 'ACCODA'),
+    FILE_SENTINELLA: 'sentinella.yml', FILE_GUARDIA: 'guardia.yml', GITHUB_REF_NAME: 'main', GITHUB_RUN_ID: '42' });
+  assert.strictEqual(fine.r.status, 0, fine.tutto);
+  assert.match(fine.log, /gh workflow run guardia\.yml --ref main -f dopo=42/);
+});
+
+test('guardia-sentinella: giri e pausa devono essere numeri', { skip: !haBash }, () => {
+  const run = passo('guardia-sentinella.yml', 'Controlla che la sentinella sia ripartita');
+  const r = prova(run, { GIRI: '1; ls', PAUSA: '300', FILE_SENTINELLA: 'sentinella.yml' });
+  assert.strictEqual(r.r.status, 1);
+  assert.match(r.tutto, /devono essere numeri/);
+  assert.doesNotMatch(r.log, /gh /, 'non chiama GitHub');
+});
