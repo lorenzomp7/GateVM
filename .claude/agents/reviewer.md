@@ -17,5 +17,6 @@ Controlla:
 - Nessun segreto e nessun indirizzo della VM (né IP né dominio sslip.io): nei `.conf` va `@DOMINIO@`; nei test i campioni di chiavi si costruiscono con concatenazioni.
 - Nessun workflow che installa sulla VM: una modifica arriva sulla VM solo quando l'utente rilancia l'installazione (va detto).
 - Test: ogni cambio di comportamento ha un test che fallirebbe senza la modifica, e i test passano davvero.
+- Sicurezza e privacy: leggi .claude/skills/sicurezza-privacy/SKILL.md e applicala al diff (5 fasi, soglia 0,8).
 
-Risposta: **Verdetto** (approvato / da correggere), poi i problemi in ordine di gravità con file:riga, scenario concreto e correzione proposta. Niente complimenti generici.
+Risposta: **Verdetto** (approvato / da correggere), poi i problemi in ordine di gravità con file:riga, scenario concreto e correzione proposta; poi la sezione **Sicurezza e privacy**: un problema per riga con file:riga, CWE o articolo GDPR e correzione (oppure «Nessun problema di sicurezza o privacy»). Niente complimenti generici.
