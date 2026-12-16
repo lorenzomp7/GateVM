@@ -1082,3 +1082,146 @@ test('guardia-sentinella: giri e pausa devono essere numeri', { skip: !haBash },
   assert.match(r.tutto, /devono essere numeri/);
   assert.doesNotMatch(r.log, /gh /, 'non chiama GitHub');
 });
+
+// Voce 5, tranche BoatRadar: la copertura dei test che stavano in BoatRadar (guardia, sentinella, .env, chiavi Render).
+// I campioni di valori si costruiscono a pezzi.
+const blocchiPassi = (nome) => wfTesto(nome).split(/^(?=      - name: )/m).slice(1)
+  .map((b) => ({ nome: b.match(/- name: (.*)/)[1].replace(/^["']|["']$/g, ''), testo: b }));
+
+// G1: la guardia gira davvero con gh, date e sleep finti (stato delle esecuzioni in runs.json, un orologio in clock)
+const GUARDIA_FINTI = {
+  gh: String.raw`#!/usr/bin/env bash
+# gh finto: stato delle esecuzioni in $STATE/runs.json, chiamate in $STATE/calls.log
+echo "$*" >> "$STATE/calls.log"
+R="$STATE/runs.json"
+jqarg() { local a; while [ $# -gt 0 ]; do if [ "$1" = "--jq" ]; then echo "$2"; return; fi; shift; done; }
+setst() { jq --argjson id "$1" --arg s "$2" 'map(if .databaseId == $id then .status = $s else . end)' "$R" > "$R.t" && mv "$R.t" "$R"; }
+case "$1 $2" in
+  "run list") jq -r "$(jqarg "$@")" "$R" ;;
+  "run view") jq -r --argjson id "$3" '.[] | select(.databaseId == $id)' "$R" | jq -r "$(jqarg "$@")" ;;
+  "run cancel") [ -n "$CANCEL_STUCK" ] || setst "$3" completed ;;
+  "api -X") id="$(sed -E 's#.*/runs/([0-9]+)/force-cancel#\1#' <<< "$4")"; setst "$id" completed ;;
+  "workflow run")
+    n=$(( $(jq 'map(.databaseId) | max // 0' "$R") + 1 ))
+    if [ "$(jq '[.[] | select(.status == "pending" or .status == "queued")] | length' "$R")" -gt 0 ]; then s=pending; else s=in_progress; fi
+    jq --argjson id "$n" --arg s "$s" '[{databaseId: $id, status: $s}] + .' "$R" > "$R.t" && mv "$R.t" "$R" ;;
+  "repo view") echo true ;;
+  "issue list") echo "" ;;
+  "issue create") : ;;
+  *) echo "gh finto: comando non previsto: $*" >&2; exit 2 ;;
+esac
+`,
+  date: String.raw`#!/usr/bin/env bash
+if [ "$1" = "+%s" ]; then cat "$STATE/clock"; else exec /bin/date "$@"; fi
+`,
+  sleep: String.raw`#!/usr/bin/env bash
+echo $(( $(cat "$STATE/clock") + $1 )) > "$STATE/clock"
+`,
+};
+
+function guardia(runs, { dopo = '', cancelStuck = false, giri = 12 } = {}) {
+  const d = tmp();
+  const bin = path.join(d, 'bin');
+  fs.mkdirSync(bin);
+  for (const [n, c] of Object.entries(GUARDIA_FINTI)) fs.writeFileSync(path.join(bin, n), c, { mode: 0o755 });
+  fs.writeFileSync(path.join(d, 'runs.json'), JSON.stringify(runs));
+  fs.writeFileSync(path.join(d, 'clock'), '1000000');
+  fs.writeFileSync(path.join(d, 'calls.log'), '');
+  fs.writeFileSync(path.join(d, 'guardia.sh'), passo('guardia-sentinella.yml', 'Controlla che la sentinella sia ripartita') + '\n');
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, STATE: d,
+    GH_REPO: 'proprietario/progetto', OWNER: 'proprietario', RAMO: 'main', DOPO: dopo, FILE_SENTINELLA: 'sentinella.yml',
+    NOME_SENTINELLA: 'Sentinella prova', TITOLO: 'Sentinella ferma', GIRI: String(giri), PAUSA: '300' };
+  delete env.CANCEL_STUCK;
+  if (cancelStuck) env.CANCEL_STUCK = '1';
+  const p = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', path.join(d, 'guardia.sh')], { env, encoding: 'utf8', timeout: 60000 });
+  const calls = fs.readFileSync(path.join(d, 'calls.log'), 'utf8').split('\n').filter(Boolean);
+  return { code: p.status, out: p.stdout + p.stderr, calls };
+}
+const RILANCIO = 'workflow run sentinella.yml --ref main';
+
+test('guardia (G1): annulla l\'esecuzione in attesa bloccata e poi ne avvia una nuova', { skip: !haBash }, () => {
+  const r = guardia([{ databaseId: 32, status: 'pending' }, { databaseId: 31, status: 'completed' }], { dopo: '31' });
+  assert.strictEqual(r.code, 0, r.out);
+  assert.ok(r.calls.includes('run cancel 32'), r.calls.join('\n'));
+  assert.ok(r.calls.indexOf('run cancel 32') < r.calls.indexOf(RILANCIO));
+  assert.ok(!r.calls.some((c) => c.includes('force-cancel')));
+  assert.ok(!r.calls.some((c) => c.startsWith('issue create')));
+});
+
+test('guardia (G1): se l\'annullamento normale non basta usa quello forzato, prima del rilancio', { skip: !haBash }, () => {
+  const r = guardia([{ databaseId: 32, status: 'pending' }], { dopo: '31', cancelStuck: true });
+  assert.strictEqual(r.code, 0, r.out);
+  const forzato = 'api -X POST repos/proprietario/progetto/actions/runs/32/force-cancel';
+  assert.ok(r.calls.includes(forzato), r.calls.join('\n'));
+  assert.ok(r.calls.indexOf(forzato) < r.calls.indexOf(RILANCIO));
+});
+
+test('guardia (G1): in attesa da meno di 15 minuti non tocca niente e alla fine apre la issue', { skip: !haBash }, () => {
+  const r = guardia([{ databaseId: 40, status: 'pending' }], { giri: 2 });
+  assert.strictEqual(r.code, 1);
+  assert.ok(!r.calls.some((c) => c.startsWith('run cancel') || c.includes('force-cancel') || c.startsWith('workflow run')));
+  assert.ok(r.calls.some((c) => c.startsWith('issue create')));
+});
+
+test('guardia (G1): senza esecuzioni ne avvia una, con una in corso esce subito', { skip: !haBash }, () => {
+  let r = guardia([{ databaseId: 31, status: 'completed' }]);
+  assert.strictEqual(r.code, 0, r.out);
+  assert.strictEqual(r.calls.filter((c) => c === RILANCIO).length, 1);
+  assert.ok(!r.calls.some((c) => c.startsWith('run cancel')));
+  r = guardia([{ databaseId: 36, status: 'in_progress' }, { databaseId: 37, status: 'pending' }]);
+  assert.strictEqual(r.code, 0);
+  assert.ok(!r.calls.some((c) => c.startsWith('run cancel') || c.startsWith('workflow run')));
+});
+
+test('guardia (G1): l\'esecuzione che l\'ha avviata (DOPO) non conta e non si annulla', { skip: !haBash }, () => {
+  const r = guardia([{ databaseId: 37, status: 'pending' }, { databaseId: 36, status: 'in_progress' }], { dopo: '36' });
+  assert.ok(!r.calls.some((c) => c === 'run cancel 36' || c.includes('/runs/36/')));
+});
+
+// G2: l'ordine dei passi della sentinella
+test('sentinella (G2): ordine segreto, coda, controlli, pausa, fine; la coda non dipende da errori', () => {
+  const b = blocchiPassi('sentinella.yml');
+  assert.deepStrictEqual(b.map((x) => x.nome), ['Controlla il secret VM_HOST', 'Metti in coda la prossima esecuzione',
+    'Controlli fino alla prossima esecuzione', 'Pausa dopo un errore', 'Controlla la coda alla fine']);
+  assert.match(b[0].testo, /^\s+id: segreto$/m);
+  assert.doesNotMatch(b[1].testo, /always\(\)|failure\(\)|continue-on-error/, 'la coda parte sempre, senza condizioni');
+  assert.doesNotMatch(b[2].testo, /continue-on-error/);
+  assert.match(b[3].testo, /^\s+if: failure\(\) && steps\.segreto\.outcome == 'success'$/m);
+  assert.match(b[4].testo, /^\s+if: always\(\) && steps\.segreto\.outcome == 'success'$/m);
+});
+
+// G3: il .env del deploy
+test('deploy-progetto (G3): .env con permessi 0600 e valori con caratteri speciali scritti alla lettera', { skip: !haBash }, () => {
+  const run = passo('deploy-progetto.yml', "File .env dell'app");
+  const speciale = pezzi('a$', 'HOME', 'b\\n', 'c"d', '`id`', 'e$', '(x)', 'f#g h');
+  const r = prova(`${run}\nstat -c "modo %a" deploy/.env >> "$FAKE_LOG"\n`,
+    { CHIAVI: 'NOME_A', OBBLIGATORIE: 'NOME_A', LUNGHEZZA_MINIMA: '0', VALORI: `NOME_B=${speciale}`, VALORE_1: speciale });
+  assert.strictEqual(r.r.status, 0, r.tutto);
+  assert.match(r.log, /modo 600/);
+  assert.strictEqual(r.env(), `NOME_A='${speciale}'\nNOME_B='${speciale}'\n`);
+  assert.doesNotMatch(r.tutto, /uid=/, 'il backtick non è stato eseguito');
+});
+
+// G4: la chiave API di Render non passa dalla riga di comando
+test('chiavi-render e staffetta-render (G4): chiave API solo da file di intestazioni, ripulito all\'uscita', () => {
+  for (const f of ['chiavi-render.yml', 'staffetta-render.yml']) {
+    const t = senzaCommenti(wfTesto(f));
+    assert.match(t, /-H @"\$hdr"/, f);
+    assert.doesNotMatch(t, /-H "Authorization/, f);
+    assert.doesNotMatch(t, /-H 'Authorization/, f);
+    assert.ok(t.includes(`trap 'rm -f "$cur" "$hdr"' EXIT`), f);
+  }
+});
+
+// G5: la guardia
+test('guardia-sentinella (G5): timeout fra 65 e 90, ramo predefinito, DOPO escluso, errore API = riprova, poi issue ed exit 1', () => {
+  const t = wfTesto('guardia-sentinella.yml');
+  const m = t.match(/timeout-minutes: (\d+)/);
+  assert.ok(m && +m[1] >= 65 && +m[1] <= 90, 'timeout');
+  assert.ok(t.includes('RAMO: ${{ github.event.repository.default_branch }}'));
+  assert.ok(t.includes('select((.databaseId | tostring) != env.DOPO)'));
+  assert.match(t, /s="\$\(stato\)" \|\| \{[^}]*sleep "\$PAUSA"; continue; \}/, 'errore API: si riprova al giro dopo');
+  const i = t.indexOf('gh issue create');
+  assert.ok(i > 0 && t.indexOf('exit 1', i) > i, 'issue ed exit 1 alla fine');
+  assert.ok(t.indexOf('continue; }') < i);
+});
