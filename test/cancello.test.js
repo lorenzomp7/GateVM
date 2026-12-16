@@ -625,3 +625,376 @@ test('progetti: il messaggio con domini diversi già installati lo dice', () => 
   fs.writeFileSync(path.join(dst, 'freeway.conf'), 'HOST=freeway.due.sslip.io\n');
   assert.match(progetti(path.join(VM, 'progetti'), dst).stderr, /domini diversi/);
 });
+
+// ---- controllo del servizio dopo l'avvio e dello spazio su disco ----
+const DEPLOY = fs.readFileSync(path.join(VM, 'deploy.sh'), 'utf8');
+
+test('HEALTH: i quattro .conf hanno il percorso da chiamare dopo l\'avvio', () => {
+  const attesi = { boatradar: '/api/status', freeway: '/health', quanttradingsystem: '/health', drivenow: '/api/fleet' };
+  for (const [p, h] of Object.entries(attesi)) {
+    const conf = fs.readFileSync(path.join(VM, 'progetti', `${p}.conf`), 'utf8');
+    const righe = conf.split('\n').filter((l) => l.startsWith('HEALTH='));
+    assert.deepStrictEqual(righe, [`HEALTH=${h}`], p);
+    assert.match(h, /^\/[A-Za-z0-9\/_.-]*$/);
+  }
+});
+
+test('deploy.sh: HEALTH validato come le altre righe, prima del lock', () => {
+  assert.match(DEPLOY, /HEALTH="\$\(conf HEALTH "\$CONF"\)"/);
+  assert.match(DEPLOY, /\[ -z "\$HEALTH" \] \|\| \[\[ "\$HEALTH" =~ \^\/\[A-Za-z0-9\/_\.-\]\{0,200\}\$ \]\] \|\| fail "HEALTH non valido in \$CONF"/);
+  assert.ok(DEPLOY.indexOf('HEALTH non valido') < DEPLOY.indexOf('flock -w'));
+});
+
+test('deploy.sh: disco controllato prima di toccare i container, servizio controllato prima di salvare $LAST', () => {
+  const up = DEPLOY.indexOf('up -d --build --remove-orphans; then');
+  assert.ok(up > 0);
+  const chiamataDisco = DEPLOY.indexOf('\ncontrolla_disco\n');
+  assert.ok(chiamataDisco > 0 && chiamataDisco < up, 'controlla_disco prima di up');
+  assert.ok(chiamataDisco > DEPLOY.indexOf('cancello.py prepara'), 'dopo prepara');
+  const serv = DEPLOY.indexOf('controlla_servizio', DEPLOY.indexOf('\ninstall -m 600') - 400);
+  const salva = DEPLOY.indexOf('install -m 600 "$WORK/avvio.json" "$LAST"');
+  assert.ok(up < serv && serv < salva, 'controlla_servizio tra up e il salvataggio di $LAST');
+  assert.match(DEPLOY, /il servizio non risponde: rimessa la versione di prima/);
+  assert.match(DEPLOY, /logs --no-color --tail 50 >> "\/var\/log\/deploy-gate\/\$APP\.log" 2>&1/);
+  assert.match(DEPLOY, /docker exec caddy wget -q -O \/dev\/null -T 5 "http:\/\/\$UPSTREAM\$HEALTH"/);
+  assert.match(DEPLOY, /ps -a --no-trunc --format json/);
+  assert.match(DEPLOY, /up -d --build --remove-orphans \|\| true/);
+});
+
+test('deploy.sh: soglie come costanti, pulizia della cache vecchia, volumi mai toccati', () => {
+  assert.match(DEPLOY, /^DISCO_MIN_GB=5(\s+#.*)?$/m);
+  assert.match(DEPLOY, /^DISCO_MAX_USO=90(\s+#.*)?$/m);
+  assert.match(DEPLOY, /^SALUTE_MAX=90(\s+#.*)?$/m);
+  assert.match(DEPLOY, /^SALUTE_PASSO=3(\s+#.*)?$/m);
+  assert.match(DEPLOY, /^DOCKER_DIR=\/var\/lib\/docker$/m);
+  assert.match(DEPLOY, /spazio su disco insufficiente: /);
+  assert.match(DEPLOY, /docker system df/);
+  const img = DEPLOY.lastIndexOf('docker image prune -f');
+  const bld = DEPLOY.lastIndexOf('docker builder prune -f --filter until=168h');
+  assert.ok(img > 0 && bld > img, 'builder prune dopo l\'ultimo image prune');
+  assert.ok(bld > DEPLOY.indexOf('caddy reload'));
+  assert.doesNotMatch(DEPLOY, /volume\s+prune|system\s+prune|--volumes/);
+});
+
+test('deploy.sh: GATE_PROVA_DISCO_MIN_GB solo numerica e solo per irrigidire; il cancello non passa l\'ambiente', () => {
+  assert.match(DEPLOY, /GATE_PROVA_DISCO_MIN_GB/);
+  assert.match(DEPLOY, /\^\(0\|\[1-9\]\[0-9\]\{0,6\}\)\$/);
+  assert.doesNotMatch(DEPLOY, /\bLC_|\bLANG/);
+  const gate = fs.readFileSync(path.join(VM, 'cancello.sh'), 'utf8');
+  assert.match(gate, /exec sudo -n \/usr\/local\/lib\/deploy-gate\/deploy\.sh "\$APP"/);
+  assert.doesNotMatch(gate, /sudo[^\n]*(-E\b|--preserve-env)/);
+});
+
+test('deploy.sh: spazio_ok provato con docker e df finti', () => {
+  const d = tmp();
+  const bin = path.join(d, 'bin');
+  fs.mkdirSync(bin);
+  const GB = 1024 ** 3;
+  fs.writeFileSync(path.join(bin, 'df'), `#!/bin/sh\nprintf 'Avail 1B-blocks Use%%\\n'\nprintf '%s %s %s\\n' "$FAKE_AVAIL" "$FAKE_SIZE" "$FAKE_PCENT"\n`, { mode: 0o755 });
+  const funz = (nome) => {
+    const m = DEPLOY.match(new RegExp(`^${nome}\\(\\) \\{\\n[\\s\\S]*?^\\}`, 'm'));
+    assert.ok(m, nome);
+    return m[0];
+  };
+  const costanti = DEPLOY.split('\n').filter((l) => /^(DISCO_MIN_GB|DISCO_MAX_USO|DOCKER_DIR)=/.test(l)).join('\n');
+  const prova = (avail, size, pcent, extra = '') => spawnSync('bash', ['-c',
+    `set -euo pipefail\n${costanti}\n${funz('spazio_ok')}\nif spazio_ok; then echo ok; else echo no; fi`],
+  { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, FAKE_AVAIL: String(avail), FAKE_SIZE: String(size), FAKE_PCENT: pcent, ...(extra ? { GATE_PROVA_DISCO_MIN_GB: extra } : {}) } });
+  assert.strictEqual(prova(10 * GB, 100 * GB, '10%').stdout.trim(), 'ok');
+  assert.strictEqual(prova(4 * GB, 100 * GB, '10%').stdout.trim(), 'no', 'meno di 5 GB');
+  assert.strictEqual(prova(50 * GB, 100 * GB, '91%').stdout.trim(), 'no', 'oltre il 90%');
+  assert.strictEqual(prova(50 * GB, 100 * GB, '90%').stdout.trim(), 'ok');
+  assert.strictEqual(prova(10 * GB, 100 * GB, '10%', '20').stdout.trim(), 'no', 'la prova irrigidisce');
+  assert.strictEqual(prova(4 * GB, 100 * GB, '10%', '1').stdout.trim(), 'no', 'la prova non allenta');
+});
+
+// cancello.py stato: nessuna chiamata a docker, solo file
+const stato = (servizi, ps, prima = '', ora = '', formato = 'array') => {
+  const d = tmp();
+  const w = (n, t) => { fs.writeFileSync(path.join(d, n), t); return path.join(d, n); };
+  const avvio = w('avvio.json', JSON.stringify({ services: Object.fromEntries(servizi.map((s) => [s, {}])) }));
+  const testo = typeof ps === 'string' ? ps : formato === 'array' ? JSON.stringify(ps) : ps.map((x) => JSON.stringify(x)).join('\n');
+  return py(['stato', avvio, w('ps.json', testo), w('r0.txt', prima), w('r1.txt', ora)]);
+};
+const cont = (service, State = 'running', Health = '', ID = `id-${service}`) => ({ Service: service, State, Health, ID });
+
+test('stato: tutto running (e healthy dove c\'è l\'healthcheck) → 0, anche NDJSON', () => {
+  const ps = [cont('a'), cont('b', 'running', 'healthy')];
+  assert.strictEqual(stato(['a', 'b'], ps, 'id-a 0\nid-b 0\n', 'id-a 0\nid-b 0\n').status, 0);
+  assert.strictEqual(stato(['a', 'b'], ps, 'id-a 0\nid-b 0\n', 'id-a 0\nid-b 0\n', 'ndjson').status, 0);
+});
+
+test('stato: restarting, exited, servizio senza container, Health starting/unhealthy, ps vuoto → 3', () => {
+  const z = 'id-a 0\n';
+  assert.strictEqual(stato(['a'], [cont('a', 'restarting')], z, z).status, 3);
+  assert.strictEqual(stato(['a'], [cont('a', 'exited')], z, z).status, 3);
+  assert.strictEqual(stato(['a', 'b'], [cont('a')], z, z).status, 3);
+  assert.strictEqual(stato(['a'], [cont('a', 'running', 'starting')], z, z).status, 3);
+  assert.strictEqual(stato(['a'], [cont('a', 'running', 'unhealthy')], z, z).status, 3);
+  assert.strictEqual(stato(['a'], [], z, z).status, 3);
+  assert.strictEqual(stato(['a'], '', z, z).status, 3);
+  assert.strictEqual(stato(['a'], '', z, z, 'ndjson').status, 3);
+  assert.strictEqual(stato(['a'], [cont('a', 'running', 'healthy')], z, z).status, 0);
+});
+
+test('stato: un RestartCount salito dall\'avvio → 1; alto ma invariato → 0', () => {
+  const ps = [cont('a')];
+  assert.strictEqual(stato(['a'], ps, 'id-a 0\n', 'id-a 1\n').status, 1);
+  assert.strictEqual(stato(['a'], ps, 'id-a 7\n', 'id-a 7\n').status, 0);
+  assert.strictEqual(stato(['a'], ps, 'id-a 7\n', 'id-a 8\n').status, 1);
+  assert.strictEqual(stato(['a'], [cont('a', 'restarting')], 'id-a 0\n', 'id-a 2\n', 'ndjson').status, 1);
+});
+
+test('stato: file rotti o uso sbagliato → 2', () => {
+  assert.strictEqual(stato(['a'], '[{"Service":', 'id-a 0\n', 'id-a 0\n').status, 2);
+  assert.strictEqual(stato(['a'], '{rotto}\n', 'id-a 0\n', 'id-a 0\n').status, 2);
+  assert.strictEqual(stato(['a'], [cont('a')], 'id-a x\n', 'id-a 0\n').status, 2);
+  assert.strictEqual(py(['stato', '/nonesiste']).status, 2);
+  assert.strictEqual(py(['stato', '/nonesiste', '/a', '/b', '/c']).status, 2);
+});
+
+// ---- QA: deploy.sh a pezzi con docker e df finti (cartella temporanea, niente root, niente VM) ----
+function bancoDeploy(extraBin = {}) {
+  const d = tmp();
+  const bin = path.join(d, 'bin');
+  fs.mkdirSync(bin);
+  const log = path.join(d, 'chiamate.log');
+  fs.writeFileSync(log, '');
+  const scrivi = (nome, corpo) => fs.writeFileSync(path.join(bin, nome), `#!/bin/bash\n${corpo}\n`, { mode: 0o755 });
+  // docker finto: registra ogni chiamata; il comportamento viene dalle variabili FAKE_*
+  scrivi('docker', `echo "docker $*" >> "$FAKE_LOG"
+case "$*" in
+  *"ps -a -q"*) [ "\${FAKE_PSQ_FAIL:-0}" = 1 ] && exit 1; printf '%s' "\${FAKE_IDS-}";;
+  *"ps -a --no-trunc --format json"*) printf '%s\\n' "\${FAKE_PS-[]}";;
+  "inspect --format"*) [ "\${FAKE_INSPECT_FAIL:-0}" = 1 ] && exit 1
+    k=$(cat "$FAKE_LOG.insp" 2>/dev/null || echo 0); echo $((k+1)) > "$FAKE_LOG.insp"
+    if [ "$k" = 0 ] && [ -n "\${FAKE_INSPECT_INIZIO+x}" ]; then printf '%s' "$FAKE_INSPECT_INIZIO"; else printf '%s' "\${FAKE_INSPECT-}"; fi;;
+  "exec caddy wget"*) exit "\${FAKE_WGET:-0}";;
+esac
+exit 0`);
+  // df finto: ogni chiamata legge la riga successiva di FAKE_DF (avail size pcent), l'ultima resta
+  scrivi('df', `n=$(cat "$FAKE_LOG.df" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FAKE_LOG.df"
+printf 'Avail 1B-blocks Use%%\\n'
+sed -n "\${n}p" "$FAKE_LOG.dfdati" | grep . || tail -n 1 "$FAKE_LOG.dfdati"`);
+  for (const [k, v] of Object.entries(extraBin)) scrivi(k, v);
+  const GB = 1024 ** 3;
+  const esegui = (script, env = {}, dfdati = []) => {
+    fs.writeFileSync(`${log}.dfdati`, dfdati.map(([a, s, p]) => `${Math.round(a * GB)} ${Math.round(s * GB)} ${p}`).join('\n') + '\n');
+    fs.rmSync(`${log}.df`, { force: true });
+    fs.writeFileSync(log, '');
+    const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', timeout: 60000,
+      env: { PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log, WORK: path.join(d, 'w'), ...env } });
+    return { ...r, chiamate: fs.readFileSync(log, 'utf8') };
+  };
+  return { d, esegui };
+}
+const funzDeploy = (...nomi) => nomi.map((nome) => {
+  const m = DEPLOY.match(new RegExp(`^${nome}\\(\\) \\{\\n[\\s\\S]*?^\\}`, 'm'));
+  assert.ok(m, nome);
+  return m[0];
+}).join('\n');
+const costantiDeploy = () => DEPLOY.split('\n').filter((l) => /^(DISCO_MIN_GB|DISCO_MAX_USO|DOCKER_DIR|SALUTE_MAX|SALUTE_PASSO)=/.test(l)).join('\n');
+
+test('controlla_disco: poco spazio → pulisce cache e immagini, ricontrolla, prosegue; mai volumi né container', () => {
+  const b = bancoDeploy();
+  const script = `set -euo pipefail\n${costantiDeploy()}\n${funzDeploy('spazio_ok', 'controlla_disco')}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+torna_indietro() { echo TORNA_INDIETRO; }
+controlla_disco; echo PROSEGUE`;
+  const r = b.esegui(script, {}, [[3, 100, '97%'], [30, 100, '70%']]);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.match(r.stdout, /PROSEGUE/);
+  assert.doesNotMatch(r.stdout, /TORNA_INDIETRO/);
+  assert.match(r.chiamate, /docker builder prune -f --filter until=168h/);
+  assert.match(r.chiamate, /docker image prune -f/);
+  assert.doesNotMatch(r.chiamate, /volume|system prune|--volumes|compose|\bstop\b|\brm\b|\bkill\b|\bdown\b/);
+  // spazio a posto: nessuna pulizia
+  const ok = b.esegui(script, {}, [[30, 100, '70%']]);
+  assert.strictEqual(ok.status, 0);
+  assert.strictEqual(ok.chiamate, '');
+});
+
+test('controlla_disco: ancora poco dopo la pulizia → «spazio su disco insufficiente: X GB liberi su Y», system df, cartella rimessa, container intatti', () => {
+  const b = bancoDeploy();
+  const script = `set -euo pipefail\n${costantiDeploy()}\n${funzDeploy('spazio_ok', 'controlla_disco')}
+fail() { echo "cancello: $*" >&2; exit 1; }
+torna_indietro() { echo TORNA_INDIETRO; }
+controlla_disco; echo PROSEGUE`;
+  const r = b.esegui(script, {}, [[4, 100, '10%'], [4.26, 100, '10%']]);
+  assert.strictEqual(r.status, 1);
+  assert.doesNotMatch(r.stdout, /PROSEGUE/);
+  assert.match(r.stdout, /TORNA_INDIETRO/);
+  assert.match(r.stderr, /cancello: spazio su disco insufficiente: 4\.3 GB liberi su 100\.0 GB/);
+  assert.match(r.chiamate, /docker system df/);
+  assert.doesNotMatch(r.chiamate, /compose|volume|system prune|\bstop\b|\brm\b|\bkill\b|\bdown\b|\bup\b/);
+  // oltre il 90% con tanto spazio libero: stessa strada
+  const r2 = b.esegui(script, {}, [[40, 100, '95%']]);
+  assert.strictEqual(r2.status, 1);
+  assert.match(r2.stderr, /spazio su disco insufficiente: 40\.0 GB liberi su 100\.0 GB/);
+  // se i comandi di pulizia falliscono non cambia l'esito: si controlla di nuovo e basta
+  const rotto = bancoDeploy({ docker: 'echo "docker $*" >> "$FAKE_LOG"; exit 1' });
+  const r3 = rotto.esegui(script, {}, [[4, 100, '10%']]);
+  assert.strictEqual(r3.status, 1);
+  assert.match(r3.stdout, /TORNA_INDIETRO/);
+});
+
+test('spazio_ok: 5 GB esatti passano, un byte in meno no; la prova non scende sotto la costante', () => {
+  const b = bancoDeploy();
+  const GB = 1024 ** 3;
+  const script = `set -euo pipefail\n${costantiDeploy()}\n${funzDeploy('spazio_ok')}\nif spazio_ok; then echo ok; else echo no; fi`;
+  const run = (avail, env = {}) => {
+    fs.writeFileSync(`${b.d}/chiamate.log.dfdati`, `${avail} ${100 * GB} 10%\n`);
+    fs.rmSync(`${b.d}/chiamate.log.df`, { force: true });
+    return spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${b.d}/bin:${process.env.PATH}`, FAKE_LOG: `${b.d}/chiamate.log`, ...env } }).stdout.trim();
+  };
+  assert.strictEqual(run(5 * GB), 'ok');
+  assert.strictEqual(run(5 * GB - 1), 'no');
+  assert.strictEqual(run(5 * GB, { GATE_PROVA_DISCO_MIN_GB: '0' }), 'ok');
+  assert.strictEqual(run(5 * GB - 1, { GATE_PROVA_DISCO_MIN_GB: '0' }), 'no', 'prova 0 non indebolisce');
+  assert.strictEqual(run(5 * GB, { GATE_PROVA_DISCO_MIN_GB: '6' }), 'no');
+  // base 1024: 5 GB decimali (5e9 byte) NON bastano
+  assert.strictEqual(run(5e9), 'no');
+});
+
+test('deploy.sh: GATE_PROVA_DISCO_MIN_GB non numerica ferma il deploy prima del lock', () => {
+  assert.match(DEPLOY, /\[\[ "\$GATE_PROVA_DISCO_MIN_GB" =~ \^\(0\|\[1-9\]\[0-9\]\{0,6\}\)\$ \]\] \|\| fail/);
+  assert.ok(DEPLOY.indexOf('GATE_PROVA_DISCO_MIN_GB non valido') < DEPLOY.indexOf('flock -w'));
+});
+
+// servizio_pronto / controlla_servizio con docker finto e il vero cancello.py stato
+function provaServizio({ ps, ids = 'ID1', inspect = 'ID1 0', health = '', env = {}, inizio = null }) {
+  const b = bancoDeploy();
+  const w = path.join(b.d, 'w');
+  fs.mkdirSync(w);
+  fs.writeFileSync(path.join(w, 'avvio.json'), JSON.stringify({ services: { a: {} } }));
+  const lib = path.join(b.d, 'lib');
+  fs.mkdirSync(lib);
+  fs.copyFileSync(path.join(VM, 'cancello.py'), path.join(lib, 'cancello.py'));
+  const script = `set -euo pipefail\n${costantiDeploy()}\nSALUTE_MAX=4; SALUTE_PASSO=1
+APP=x; LIB=${JSON.stringify(lib)}; HEALTH=${JSON.stringify(health)}; UPSTREAM=x:80
+${funzDeploy('servizio_pronto', 'controlla_servizio')}
+if controlla_servizio; then echo RESULT=pass; else echo RESULT=fail; fi`;
+  const r = b.esegui(script, { FAKE_PS: JSON.stringify(ps), FAKE_IDS: ids, FAKE_INSPECT: inspect, ...(inizio === null ? {} : { FAKE_INSPECT_INIZIO: inizio }), ...env });
+  return { ...r, esito: (r.stdout.match(/RESULT=(\w+)/) || [])[1] };
+}
+const ID64 = 'a'.repeat(64);
+
+test('controlla_servizio: running con ID lungo (come docker compose ps/inspect) → pass', () => {
+  const r = provaServizio({ ps: [{ ID: ID64, Service: 'a', State: 'running', Health: '' }], ids: ID64, inspect: `${ID64} 0\n` });
+  assert.strictEqual(r.esito, 'pass', r.stderr);
+  assert.doesNotMatch(r.chiamate, /exec caddy/, 'senza HEALTH Caddy non si chiama');
+});
+
+test('controlla_servizio: restarting, unhealthy, starting, exited → fail dopo il tempo massimo, con il motivo', () => {
+  for (const [State, Health] of [['restarting', ''], ['running', 'unhealthy'], ['running', 'starting'], ['exited', '']]) {
+    const r = provaServizio({ ps: [{ ID: ID64, Service: 'a', State, Health }], ids: ID64, inspect: `${ID64} 0\n` });
+    assert.strictEqual(r.esito, 'fail', `${State}/${Health}`);
+    assert.match(r.stderr, /il servizio non è pronto dopo 4 secondi/);
+  }
+});
+
+test('controlla_servizio: ps o inspect che falliscono, o nessun contenitore → fail, mai pass', () => {
+  assert.strictEqual(provaServizio({ ps: [], ids: '', inspect: '' }).esito, 'fail', 'nessun contenitore');
+  assert.strictEqual(provaServizio({ ps: [{ ID: ID64, Service: 'a', State: 'running' }], ids: ID64, env: { FAKE_PSQ_FAIL: '1' } }).esito, 'fail', 'ps -q fallisce');
+  assert.strictEqual(provaServizio({ ps: [{ ID: ID64, Service: 'a', State: 'running' }], ids: ID64, env: { FAKE_INSPECT_FAIL: '1' } }).esito, 'fail', 'inspect fallisce');
+});
+
+test('controlla_servizio: HEALTH vuoto non chiama Caddy; con HEALTH un wget che fallisce → fail, che riesce → pass', () => {
+  const ps = [{ ID: ID64, Service: 'a', State: 'running', Health: 'healthy' }];
+  const base = { ps, ids: ID64, inspect: `${ID64} 0\n` };
+  const ko = provaServizio({ ...base, health: '/health', env: { FAKE_WGET: '1' } });
+  assert.strictEqual(ko.esito, 'fail');
+  assert.match(ko.chiamate, /docker exec caddy wget -q -O \/dev\/null -T 5 http:\/\/x:80\/health/);
+  const ok = provaServizio({ ...base, health: '/health' });
+  assert.strictEqual(ok.esito, 'pass');
+});
+
+test('controlla_servizio: un riavvio dopo l\'avvio ferma subito (non aspetta i 90 s)', () => {
+  const t0 = Date.now();
+  const r = provaServizio({ ps: [{ ID: ID64, Service: 'a', State: 'running' }], ids: ID64, inspect: `${ID64} 3\n`, inizio: `${ID64} 0\n` });
+  assert.strictEqual(r.esito, 'fail');
+  assert.match(r.stderr, /si è riavviato/);
+  assert.ok(Date.now() - t0 < 3500, 'uscita senza attendere SALUTE_MAX');
+});
+
+test('stato: ID lunghi di 64 caratteri, più servizi e contenitori, riavvio di uno solo', () => {
+  const x = (c) => c.repeat(64);
+  const ps = [{ ...cont('a', 'running', '', x('1')) }, { ...cont('b', 'running', 'healthy', x('2')) }];
+  assert.strictEqual(stato(['a', 'b'], ps, `${x('1')} 0\n${x('2')} 0\n`, `${x('1')} 0\n${x('2')} 0\n`).status, 0);
+  assert.strictEqual(stato(['a', 'b'], ps, `${x('1')} 0\n${x('2')} 0\n`, `${x('1')} 0\n${x('2')} 1\n`).status, 1);
+  // ps che manca di un servizio dell'avvio, anche se l'altro è a posto → 3
+  assert.strictEqual(stato(['a', 'b'], [ps[0]], `${x('1')} 0\n`, `${x('1')} 0\n`).status, 3);
+});
+
+test('stato: il riavvio vince sull\'attesa (1 prima di 3); un servizio extra in ps non conta', () => {
+  const ps = [cont('a', 'restarting'), cont('zzz', 'exited')];
+  assert.strictEqual(stato(['a'], ps, 'id-a 0\n', 'id-a 1\n').status, 1);
+  assert.strictEqual(stato(['a'], [cont('a'), cont('zzz', 'exited')], 'id-a 0\n', 'id-a 0\n').status, 0);
+  // inspect vuoto o senza quel contenitore: non c'è un conteggio da confrontare, ma lo stato decide
+  assert.strictEqual(stato(['a'], [cont('a', 'restarting')], '', '').status, 3);
+});
+
+test('stato: avvio.json senza services o non oggetto → non crasha con traccia, esce 0 o 2', () => {
+  const d = tmp();
+  const w = (n, t) => { fs.writeFileSync(path.join(d, n), t); return path.join(d, n); };
+  const r0 = w('r.txt', '');
+  const ps = w('ps.json', '[]');
+  for (const avvio of ['{}', '[]', 'null', '"x"', '']) {
+    const r = py(['stato', w('a.json', avvio), ps, r0, r0]);
+    assert.ok([0, 2].includes(r.status), `${JSON.stringify(avvio)} → ${r.status}`);
+    assert.doesNotMatch(String(r.stderr), /Traceback/, JSON.stringify(avvio));
+  }
+});
+
+test('deploy.sh: nessun docker volume/system prune e il percorso di errore del servizio rimette cartella e configurazione', () => {
+  const blocco = DEPLOY.slice(DEPLOY.indexOf('if ! controlla_servizio; then'), DEPLOY.indexOf('install -m 600 "$WORK/avvio.json" "$LAST"'));
+  assert.ok(blocco.indexOf('logs --no-color --tail 50') < blocco.indexOf('torna_indietro'), 'log prima di toccare la cartella');
+  assert.ok(blocco.indexOf('torna_indietro') < blocco.indexOf('rimetti_prima'), 'cartella prima, poi la configurazione');
+  assert.ok(blocco.indexOf('rimetti_prima') < blocco.indexOf('fail "il servizio non risponde'), 'fail per ultimo');
+  assert.doesNotMatch(DEPLOY, /docker (volume|system prune)|compose[^\n]* down[^\n]*-v|--volumes/);
+});
+
+test('stato confronta gli ID per prefisso (compose ps con ID corto non deve nascondere un riavvio)', () => {
+  assert.strictEqual(stato(['a'], [cont('a', 'running', '', 'abc123def456')], `abc123def456${'0'.repeat(52)} 0\n`, `abc123def456${'0'.repeat(52)} 9\n`).status, 1);
+});
+
+test('deploy.sh: in deploy.sh la pulizia della cache dopo il deploy non deve poter far fallire un deploy già pubblicato', () => {
+  assert.match(DEPLOY.slice(DEPLOY.lastIndexOf('docker builder prune')), /^docker builder prune -f --filter until=168h >\/dev\/null \|\| true\n/);
+});
+
+test('stato: ID corto in ps e lungo nei file dei riavvii: 0→1 → 1, invariato → 0, assente da «adesso» → 3', () => {
+  const lungo = `abc123def456${'0'.repeat(52)}`;
+  const ps = [cont('a', 'running', '', 'abc123def456')];
+  assert.strictEqual(stato(['a'], ps, `${lungo} 0\n`, `${lungo} 1\n`).status, 1);
+  assert.strictEqual(stato(['a'], ps, `${lungo} 0\n`, `${lungo} 0\n`).status, 0);
+  assert.strictEqual(stato(['a'], ps, `${lungo} 0\n`, '').status, 3);
+  assert.strictEqual(stato(['a'], ps, '', `${lungo} 0\n`).status, 0, 'base 0 se manca in riavvii-0');
+  const r = stato(['a'], [cont('a', 'running', '', '')], '', `${lungo} 0\n`);
+  assert.strictEqual(r.status, 3, 'ID vuoto non combacia con nulla');
+  assert.match(String(r.stderr), /^cancello: /m);
+});
+
+test('deploy.sh: servizio_pronto usa ps --no-trunc per gli ID e GATE_PROVA_DISCO_MIN_GB rifiuta lo zero iniziale prima del lock', () => {
+  assert.doesNotMatch(DEPLOY, /ps -a (-q(?! --no-trunc)|--format)/);
+  assert.strictEqual((DEPLOY.match(/ps -a [^\n]*--no-trunc/g) || []).length, 3);
+  const riga = DEPLOY.split('\n').find((l) => l.startsWith('[ -z "${GATE_PROVA_DISCO_MIN_GB:-}" ]'));
+  assert.ok(riga);
+  const prova = (v) => spawnSync('bash', ['-c', `fail() { echo "cancello: $*" >&2; exit 1; }\n${riga}\necho PASSATO`], { encoding: 'utf8', env: { PATH: process.env.PATH, GATE_PROVA_DISCO_MIN_GB: v } });
+  for (const v of ['08', '00', '1a', '12345678']) {
+    const r = prova(v);
+    assert.strictEqual(r.status, 1, v);
+    assert.match(String(r.stderr), /GATE_PROVA_DISCO_MIN_GB non valido/);
+  }
+  for (const v of ['0', '8', '10', '1234567']) assert.match(prova(v).stdout, /PASSATO/, v);
+});
+
+test('stato (QA giro 2): NDJSON con due servizi e ID corti, riavvio solo del secondo; due ID con prefissi diversi non si confondono', () => {
+  const a = `aaaaaaaaaaaa${'1'.repeat(52)}`;
+  const b = `bbbbbbbbbbbb${'2'.repeat(52)}`;
+  const ps = [cont('web', 'running', '', 'aaaaaaaaaaaa'), cont('db', 'running', 'healthy', 'bbbbbbbbbbbb')];
+  const prima = `${a} 0\n${b} 0\n`;
+  assert.strictEqual(stato(['web', 'db'], ps, prima, `${a} 0\n${b} 3\n`, 'ndjson').status, 1);
+  assert.strictEqual(stato(['web', 'db'], ps, prima, `${a} 0\n${b} 0\n`, 'ndjson').status, 0);
+  // il riavvio dell'ID con altro prefisso non deve essere attribuito a web
+  assert.strictEqual(stato(['web'], [ps[0]], prima, `${a} 0\n${b} 7\n`).status, 0);
+});

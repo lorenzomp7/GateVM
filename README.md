@@ -54,6 +54,16 @@ In `~ubuntu/.ssh/authorized_keys` ogni chiave di progetto ha davanti
 - L'indirizzo HTTPS e il resto di Caddy vengono da `/etc/deploy-gate/<progetto>.conf` (`progetti/`), mai dal pacchetto;
   Caddy si ricarica solo se la configurazione resta valida. Un deploy alla volta su tutta la VM; registro in
   `/var/log/deploy-gate/<progetto>.log`; il deploy finisce anche se GitHub chiude la connessione a metà.
+- Spazio su disco: prima del build `deploy.sh` controlla `/var/lib/docker`. Con meno di 5 GB liberi o più del 90% usato
+  pulisce la cache di build più vecchia di 7 giorni e le immagini inutilizzate (mai i volumi) e ricontrolla; se non basta
+  si ferma prima di toccare i container con «spazio su disco insufficiente: X GB liberi su Y» e il riepilogo di
+  `docker system df`. Dopo un deploy riuscito toglie anche la cache di build più vecchia di 7 giorni.
+- Controllo dopo l'avvio: dopo `up -d` e prima di salvare la configurazione, ogni 3 secondi per al massimo 90, ogni
+  servizio deve essere «running», senza riavvii dall'avvio e «healthy» se ha un healthcheck. Se il `.conf` del progetto
+  ha `HEALTH=/percorso`, Caddy deve anche ricevere un 2xx da `http://<UPSTREAM>/percorso` (`wget` dentro il container
+  `caddy`); senza `HEALTH` si controllano solo i container. Se fallisce: le ultime 50 righe di `docker compose logs`
+  vanno nel registro (`/var/log/deploy-gate/<progetto>.log`, non nell'output di GitHub), il deploy rimette la cartella
+  e la configurazione di prima ed esce con «il servizio non risponde: rimessa la versione di prima».
 - `bootstrap.sh`: Docker, porte 80/443 nel firewall della VM, rete Docker `web` e Caddy condiviso. Lo esegue
   `deploy.sh` a ogni deploy (idempotente).
 - `aggiungi-chiave.sh` (`/usr/local/sbin/deploy-gate-add-key`) autorizza la chiave di un progetto. Le chiavi senza
@@ -61,7 +71,8 @@ In `~ubuntu/.ssh/authorized_keys` ogni chiave di progetto ha davanti
   legano mai a un progetto e almeno una resta sempre senza limiti, così non si resta chiusi fuori dalla VM.
 
 Limiti noti: i progetti condividono Docker, Caddy e la rete `web` (un container può chiamare le porte interne di un altro
-progetto, come farebbe chiunque da Internet passando da Caddy); i build possono riempire il disco; la chiave dell'host
+progetto, come farebbe chiunque da Internet passando da Caddy); il disco ha soglie (si ferma sotto 5 GB liberi o oltre il 90% usato, dopo aver tolto la cache di build più vecchia
+di 7 giorni e le immagini inutilizzate; i volumi non si toccano mai, quindi i loro dati possono comunque riempirlo); la chiave dell'host
 della VM è presa con `ssh-keyscan` a ogni deploy.
 
 ## Sulla VM

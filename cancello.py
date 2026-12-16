@@ -5,6 +5,7 @@
   cancello.py controlla <progetto> <prefisso> <cartella> <config.json> [<prefissi degli altri progetti>]
   cancello.py prepara   <progetto> <prefisso> <cartella> <config.json> <prefissi altri> <uscita.json>
   cancello.py progetti  <cartella progetti/> <cartella /etc/deploy-gate> [--prova]   [DOMINIO=<dominio>]
+  cancello.py stato     <avvio.json> <ps.json> <riavvii-inizio.txt> <riavvii-ora.txt>
 
 «prepara» controlla e scrive la configurazione da avviare con i limiti del cancello (rinforza): il deploy avvia
 esattamente quella, non i file del pacchetto.
@@ -16,6 +17,9 @@ cartelle della VM montate, porte aperte, reti o volumi non suoi, nomi di contain
 previste sono rifiutate (elenco chiuso): meglio un deploy fermo con un messaggio chiaro che un buco.
 «progetti» installa i .conf mettendo al posto di @DOMINIO@ il dominio della VM (DOMINIO, oppure il file
 dominio o gli HOST già installati): l'indirizzo della VM non sta mai in questa repo, che è pubblica.
+«stato» legge (senza chiamare docker) l'uscita di «docker compose ps -a --format json» e le righe «<id> <riavvii>»
+di «docker inspect» prese subito dopo l'avvio e adesso: uscita 0 = ogni servizio di avvio.json è «running» (e
+«healthy» se ha un healthcheck), 1 = un contenitore si è riavviato dall'avvio, 3 = non ancora pronto, 2 = uso sbagliato.
 Uscita 0 = va bene, 1 = rifiutato (motivi su stderr), 2 = uso sbagliato.
 """
 import json
@@ -337,6 +341,79 @@ def progetti(src, dst, dominio=None, prova=False):
     return 0
 
 
+def righe_ps(testo):
+    """Uscita di «docker compose ps --format json»: array JSON oppure un oggetto per riga (NDJSON)."""
+    testo = testo.strip()
+    if not testo:
+        return []
+    if testo[0] == '[':
+        dati = json.loads(testo)
+    else:
+        dati = [json.loads(r) for r in testo.splitlines() if r.strip()]
+    if not isinstance(dati, list) or not all(isinstance(x, dict) for x in dati):
+        raise ValueError('ps non è un elenco di contenitori')
+    return dati
+
+
+def riavvii(file):
+    """File di righe «<id> <riavvii>» → {id: riavvii}."""
+    r = {}
+    with open(file, encoding='utf-8') as f:
+        for riga in f:
+            parti = riga.split()
+            if not parti:
+                continue
+            if len(parti) != 2 or not parti[1].isdigit():
+                raise ValueError(f'riga non valida: {riga.strip()!r}')
+            r[parti[0]] = int(parti[1])
+    return r
+
+
+def stato(avvio, ps, inizio, ora):
+    try:
+        with open(avvio, encoding='utf-8') as f:
+            servizi = list((json.load(f).get('services') or {}).keys())
+        with open(ps, encoding='utf-8') as f:
+            cont = righe_ps(f.read())
+        prima = riavvii(inizio)
+        adesso = riavvii(ora)
+    except (OSError, ValueError, AttributeError) as e:
+        print(f'cancello: stato non leggibile: {e}', file=sys.stderr)
+        return 2
+    def abbina(tabella, cid):
+        # compose ps può dare l'ID corto, docker inspect quello lungo: vale anche il prefisso (ID non vuoto)
+        if not cid:
+            return None
+        for k, v in tabella.items():
+            if k and (k.startswith(cid) or cid.startswith(k)):
+                return v
+        return None
+
+    sconosciuti = []
+    for c in cont:
+        cid = str(c.get('ID') or '')
+        n_ora = abbina(adesso, cid)
+        if n_ora is not None and n_ora > (abbina(prima, cid) or 0):
+            print(f'cancello: {c.get("Service")} si è riavviato dall\'avvio', file=sys.stderr)
+            return 1
+        if n_ora is None and c.get('State') == 'running':
+            sconosciuti.append(f'{c.get("Service")}: contenitore non nel file dei riavvii')
+    attesa = []
+    for s in servizi:
+        mio = [c for c in cont if c.get('Service') == s]
+        if not mio:
+            attesa.append(f'{s}: nessun contenitore')
+        for c in mio:
+            if c.get('State') != 'running':
+                attesa.append(f'{s}: {c.get("State")}')
+            elif c.get('Health') not in (None, '', 'healthy'):
+                attesa.append(f'{s}: {c.get("Health")}')
+    attesa += sconosciuti
+    for x in attesa:
+        print(f'cancello: {x}', file=sys.stderr)
+    return 3 if attesa else 0
+
+
 def main(argv):
     if len(argv) == 3 and argv[1] == 'estrai':
         return estrai(argv[2])
@@ -346,6 +423,8 @@ def main(argv):
         return controlla(*argv[2:])
     if len(argv) == 8 and argv[1] == 'prepara':
         return controlla(*argv[2:7], uscita=argv[7])
+    if len(argv) == 6 and argv[1] == 'stato':
+        return stato(*argv[2:])
     print(__doc__, file=sys.stderr)
     return 2
 
