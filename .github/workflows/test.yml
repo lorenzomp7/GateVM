@@ -26,14 +26,14 @@ jobs:
       - name: Test
         run: npm test
       # i workflow di questa repo (compresi i cinque comuni) con actionlint: lo scarica da GitHub Releases e ne controlla
-      # l'impronta prima di eseguirlo. Per cambiare versione: nuovo numero e nuova impronta da checksums.txt della release
-      # (rhysd/actionlint, file actionlint_<versione>_linux_amd64.tar.gz)
+      # l'impronta prima di eseguirlo. Per cambiare versione: nuovo numero e nuova impronta da
+      # actionlint_<versione>_checksums.txt della release (rhysd/actionlint, riga actionlint_<versione>_linux_amd64.tar.gz)
       - name: actionlint
         env:
           ACTIONLINT_VERSIONE: "1.7.12"
-          # SEGNAPOSTO DA SOSTITUIRE con l'impronta sha256 di actionlint_<versione>_linux_amd64.tar.gz presa da
-          # checksums.txt della release: finché c'è questo testo il controllo dell'impronta fallisce
-          ACTIONLINT_SHA256: "DA_SOSTITUIRE_CON_LIMPRONTA_SHA256_DALLA_RELEASE"
+          # impronta sha256 di actionlint_1.7.12_linux_amd64.tar.gz, letta da actionlint_1.7.12_checksums.txt della release
+          # e confrontata con il file scaricato (16/12/2026)
+          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
         run: |
           curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSIONE}/actionlint_${ACTIONLINT_VERSIONE}_linux_amd64.tar.gz"
           echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
