@@ -1,7 +1,7 @@
 # GateVM
 
 Cancello delle chiavi di deploy della VM Oracle in comune a BoatRadar, FreeWay, QuantTradingSystem e DriveNow.
-Cosa fa, cosa c'è sulla VM e come si installa: `README.md`. Lavora su `main_claude` salvo indicazione diversa;
+Cosa fa, cosa c'è sulla VM e come si installa: `README.it.md` (italiano) e `README.md` (inglese, principale: vanno tenuti allineati). Lavora su `main_claude` salvo indicazione diversa;
 `main` e `main_claude` restano allineati.
 
 ## Regole
@@ -14,8 +14,8 @@ Cosa fa, cosa c'è sulla VM e come si installa: `README.md`. Lavora su `main_cla
 - Nemmeno l'indirizzo della VM, né l'IP né il dominio sslip.io con i trattini: nei `.conf` va `@DOMINIO@`
   (lo controlla un test).
 - Una modifica qui non arriva sulla VM da sola: va detto all'utente che deve rilanciare l'installazione con la sua
-  chiave personale (comando in `README.md`, «Installare o aggiornare»). Non aggiungere workflow che installano sulla VM.
-- Un progetto nuovo: un file in `progetti/` e i passi di `README.md`, «Aggiungere un progetto».
+  chiave personale (comando in `README.it.md`, «Installare o aggiornare»; in inglese «Install or update» di `README.md`). Non aggiungere workflow che installano sulla VM.
+- Un progetto nuovo: un file in `progetti/` e i passi di `README.it.md`, «Aggiungere un progetto» (in inglese «Add a project»).
 
 ## Verifica
 
